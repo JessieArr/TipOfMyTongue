@@ -1,2 +1,3 @@
-//! File format and revision semantics, with no daemon or index dependencies.
+//! Source format and local memory service.
 pub mod format;
+pub mod local;

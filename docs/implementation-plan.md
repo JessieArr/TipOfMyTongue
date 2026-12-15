@@ -13,6 +13,8 @@ See the [v1 specification and Git recovery procedure](source-format.md). Run `ca
 
 ## 2. Build the local daemon and lexical index
 
+See the [local daemon setup and recovery guide](local-daemon.md). This milestone polls registered files without opening a network listener; step 3 introduces HTTP.
+
 - Add source registration, installation identity, source-local serialized writes, and a local-only daemon configuration. Test atomic file replacement and reporting of external changes.
 - Bundle SQLite, enable FTS5, and index current resource heads and conflict membership. Reconcile filesystem changes and add an explicit full reindex command.
 - Implement global lexical retrieval, source and project filters, permission checks, and conflict expansion across sources.
