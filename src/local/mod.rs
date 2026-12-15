@@ -1,9 +1,11 @@
 //! Local, file-backed service. SQLite is a replaceable projection of JSONL.
+mod catalog;
 mod config;
 mod index;
 mod search;
 mod write;
 
+pub use catalog::*;
 pub use config::Config;
 pub use search::*;
 pub use write::WriteError;
@@ -28,6 +30,7 @@ pub struct Service {
     config: Config,
     installation_id: Uuid,
     sources: BTreeMap<Uuid, Mutex<Slot>>,
+    observer: Option<fn(&SourceEvent)>,
     _state_lock: File,
 }
 
@@ -54,13 +57,7 @@ pub enum SourceEvent {
 
 impl Service {
     pub fn open(mut config: Config) -> Result<Self> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(&config.state_dir)
-            .with_context(|| format!("create state directory {}", config.state_dir.display()))?;
+        create_state_dir(&config.state_dir)?;
         config.state_dir = config.state_dir.canonicalize()?;
         let mut sources = BTreeMap::new();
         for registration in &config.sources {
@@ -102,6 +99,7 @@ impl Service {
             config,
             installation_id,
             sources,
+            observer: None,
             _state_lock: lock,
         })
     }
@@ -112,6 +110,11 @@ impl Service {
 
     pub fn poll_interval(&self) -> Duration {
         Duration::from_millis(self.config.poll_ms)
+    }
+
+    /// Observe state transitions even when reconciliation runs inside a request.
+    pub(crate) fn observe_sources(&mut self, observer: fn(&SourceEvent)) {
+        self.observer = Some(observer);
     }
 
     /// Reconcile against the authoritative files. Call once at daemon startup,
@@ -192,6 +195,9 @@ impl Service {
                 }
             }
         }
+        if let Some(observer) = self.observer {
+            events.iter().for_each(observer);
+        }
         events
     }
 }
@@ -208,6 +214,16 @@ impl Slot {
         });
         Ok(())
     }
+}
+
+fn create_state_dir(path: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(path)
+        .with_context(|| format!("create state directory {}", path.display()))
 }
 
 fn read_source(path: &Path) -> Result<String> {

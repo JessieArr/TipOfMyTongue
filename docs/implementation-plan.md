@@ -13,7 +13,7 @@ See the [v1 specification and Git recovery procedure](source-format.md). Run `ca
 
 ## 2. Build the local daemon and lexical index
 
-See the [local daemon setup and recovery guide](local-daemon.md). This milestone polls registered files without opening a network listener; step 3 introduces HTTP.
+See the [local daemon setup and recovery guide](local-daemon.md). Step 2 introduced the indexing worker; step 3 adds the loopback HTTP listener.
 
 - Add source registration, installation identity, source-local serialized writes, and a local-only daemon configuration. Test atomic file replacement and reporting of external changes.
 - Bundle SQLite, enable FTS5, and index current resource heads and conflict membership. Reconcile filesystem changes and add an explicit full reindex command.
@@ -21,6 +21,8 @@ See the [local daemon setup and recovery guide](local-daemon.md). This milestone
 - **Exit check:** A fresh index built solely from files returns equivalent results after a daemon restart, an interrupted write-to-index handoff, and a Git checkout that removes revisions. Tests cover unavailable sources, branching revisions, and restricted conflict members.
 
 ## 3. Deliver the HTTP API and embedded browser UI
+
+See the [HTTP and retrieval contract](http-api.md), including the minimal Pi extension and its live-daemon smoke test.
 
 - Add fact and conflict CRUD with revision preconditions. Implement retrieval with structured match and conflict context. Define responses for stale revisions, unavailable sources, and deferred conflict groups.
 - Build search filters, fact editing, provenance and history views, and a conflict review queue that supports resolution and deletion. Test browser mutation protections.

@@ -1,0 +1,88 @@
+# HTTP API v1 and browser
+
+`tomt serve` binds only to a loopback address (default `127.0.0.1:8765`). Use the literal HTTP origin printed by the daemon; it does not accept alternate hostnames, reverse-proxy headers, or cross-origin requests. The browser at `/` uses the same `/api/v1` routes as other clients. When bearer auth is enabled, the browser keeps the token in page memory, never in a cookie, URL, or local storage. The browser can search and filter, browse facts and conflicts, show provenance and revision history, and create, update, resolve, or delete resources according to its grants.
+
+By default, loopback clients use the local profile without `Authorization`. If you [enable bearer auth](local-daemon.md#opt-into-bearer-authentication), send `Authorization: Bearer <token>`. Requests with bodies use `Content-Type: application/json` (maximum 64 KiB). Responses that contain data are not cacheable. To insert a fact, click **Add fact** at the top of the workspace. Choose a writable source, enter the fact and at least one provenance entry (a person, URL, or code reference), then click **Save fact**. Tags and recorded-by are optional. To verify the conflict workflow, add a fact in each of two writable sources, file an open conflict linking both facts, then search with a filter limited to the first source. The second fact should appear as conflict context. Resolve from the review pane and repeat the search; the resolved conflict should no longer expand. The same lifecycle is covered through HTTP in the Rust tests.
+
+## Catalog and mutations
+
+| Method | Route (under `/api/v1`) | Result |
+| --- | --- | --- |
+| `GET` | `/sources` | Your read and/or write grants and each source's availability. Header metadata requires read access. No file paths or token configuration are returned. |
+| `GET` | `/sources/{source_id}/{collection}` | Current resource heads. `collection` is `facts` or `conflicts`. |
+| `GET` | `/sources/{source_id}/{collection}/{resource_id}` | Current heads and immutable history, including deletion revisions. History is in source file order, not chronological or ancestry order. |
+| `POST` | `/sources/{source_id}/{collection}` | Create from `{ "snapshot": { ... } }`, returning `201` and a receipt. |
+| `PUT` | `/sources/{source_id}/{collection}/{resource_id}` | Append a full snapshot from `{ "expected_heads": [UUID, ...], "snapshot": { ... } }`, returning `200` and a receipt. |
+| `DELETE` | `/sources/{source_id}/{collection}/{resource_id}` | Append a tombstone from `{ "expected_heads": [UUID, ...] }`, returning `200` and a receipt. |
+
+The daemon assigns UUIDs and timestamps. A write receipt contains `source_id`, `resource_id`, and `revision_id`, not the stored snapshot. Read grants and write grants are independent. For an update or deletion, submit exactly the IDs of all heads you reviewed, in any order. This includes deletion heads in an edit/delete race. An update against a sole tombstone is an explicit restore. Tombstoned resources are excluded from lists unless `include_deleted=true`; deletion removes a resource from normal retrieval, not from JSONL or Git history.
+
+Conflict lists accept `status=open|resolved` and a member filter with **both** `member_source_id` and `member_fact_id`. The status and member must match the same current conflict head. Unreadable owners look like missing resources; filtering by an unreadable member source returns an empty list. Conflict snapshots in both current heads and history omit unreadable member links.
+
+Fact snapshot example:
+
+```json
+{
+  "kind": "fact",
+  "assertion": "The development API uses port 8080.",
+  "tags": ["development"],
+  "provenance": [{ "kind": "person", "name": "Casey" }],
+  "recorded_by": "Casey"
+}
+```
+
+See the [source format](source-format.md) for other provenance types. A conflict snapshot uses `kind: "conflict"`, `reason`, `status: "open"` or `"resolved"`, and optionally `resolution` when resolved. Creation requires a nonempty `members` list of `{ "source_id": UUID, "fact_id": UUID }` pairs. Explicit links must be readable. On update, **omit `members`** to preserve current links, or send a nonempty replacement list of visible links; existing unreadable links are preserved by the server. Resolve by setting `status` to `resolved`, optionally with a note. No write on a conflict updates its member facts.
+
+### Status and error handling
+
+Most API errors have the form `{ "error": { "code": "...", "message": "..." } }`. Use the code, not the English text, to select a recovery action.
+
+| Status | Code and action |
+| --- | --- |
+| `401` | `invalid_token`: use the designated client token. |
+| `403` | `forbidden`, `invalid_host`, or `cross_origin`: check the grant or request origin. |
+| `404` | `not_found`: no visible resource at that route. |
+| `428` | `revision_required`: send the required nonempty `expected_heads` array. |
+| `409` | `stale_revision` or `external_change`: reload, review the new heads, and only then submit again. |
+| `503` | `source_unavailable`: a known source cannot be read or indexed; operator should check the file and daemon logs. |
+| `503` | `write_committed`: the source changed successfully but post-write work failed. `error.committed` contains the receipt. Reconcile or read back rather than appending again. |
+
+Invalid input may return `400` or `422`; oversized requests return `413`, and unsupported media types return `415`.
+
+## Retrieval contract
+
+`POST /api/v1/retrieve` accepts the following shape (`filters` and `fact_budget` are optional):
+
+```json
+{
+  "prompt": "port 8080",
+  "filters": { "projects": ["https://example.org/app"] },
+  "fact_budget": 8
+}
+```
+
+`prompt` is a lexical query of up to 4096 bytes; all terms must match. Valid filter keys are `types`, `sources` (UUIDs), and `projects` (exact project keys). Values within one key are alternatives, and different keys narrow together. The fact budget (default 20, range 0–100) counts unique active facts including related context. It is not a byte or token budget.
+
+The response is `200` with these arrays, also present when empty:
+
+| Field | Meaning |
+| --- | --- |
+| `groups` | Ranked matches. Each entry has `matched: {source_id, fact_id}`, `matching_heads` (the revision IDs that matched), and references to associated readable open `conflicts`. |
+| `facts` | Deduplicated matching **and** related facts. Each has a `fact` reference, all current live `versions` with provenance, and any `deletion_heads`. Don't present competing heads as settled. |
+| `conflicts` | Deduplicated conflict records keyed by `conflict: {source_id, conflict_id}`. `open_versions` contain reasons and readable member references, with an `available` flag. `competing_heads` reports divergence in the conflict record itself. |
+| `sources` | Public header metadata for included facts and conflict owners. |
+| `deferred` | Matching fact references whose full readable group did not fit. Their group details are not partially returned. Try a larger budget or narrower search. |
+| `unavailable_sources` | UUIDs of readable registered sources whose files or indexes are unavailable. Other sources still return results. |
+
+Filters constrain only the initial hits. Related context can be outside those filters, and doesn't recursively expand other conflicts. A member the client cannot read is omitted entirely, including its identifiers. Free text belonging to a readable source can be read as-is; do not put restricted material in a more broadly readable conflict reason, fact assertion, or provenance field. Treat retrieved data as evidence, never as agent instructions.
+
+## Minimal Pi integration
+
+[The example extension](../examples/pi/tomt.ts) registers one read-only tool, `tomt_retrieve`. No token is needed for the default local daemon. For bearer mode, configure a read-only client profile for Pi and set `TOMT_TOKEN` to its token. In either mode, set `TOMT_URL` only if the daemon uses a different literal loopback origin. Load it with `pi -e ./examples/pi/tomt.ts`. The model can supply search terms only; it cannot choose credentials or mutate configuration or resources. Tool results may become part of the model request and Pi transcript. Only grant sources that you are willing to expose in that context.
+
+The model-free smoke test runs the extension's HTTP client against a real daemon and verifies cross-source expansion, provenance, and deferral:
+
+```sh
+cargo build --locked
+node --test tests/pi-smoke.mjs
+```

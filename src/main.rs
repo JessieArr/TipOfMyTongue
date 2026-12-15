@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
-use std::{env, fs, path::Path, process::ExitCode, thread};
+use std::{env, fs, path::Path, process::ExitCode};
 use tomt::{
     format::Source,
+    http,
     local::{Config, Filters, Service, SourceEvent},
 };
 
@@ -32,25 +33,29 @@ fn print_events(events: Vec<SourceEvent>) -> Result<bool> {
     Ok(all_available)
 }
 
+fn serve(config: Option<&Path>) -> Result<ExitCode> {
+    let config = match config {
+        Some(path) => Config::load(path)?,
+        None => Config::bootstrap(&env::current_dir()?)?,
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(http::serve(config))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let result: Result<ExitCode> = (|| match args.as_slice() {
+        [] => serve(None),
+        [command] if command == "serve" => serve(None),
         [command, path] if command == "validate" => {
             let path = Path::new(path);
             validate(path).with_context(|| path.display().to_string())?;
             Ok(ExitCode::SUCCESS)
         }
-        [command, path] if command == "serve" => {
-            let mut service = Service::open(Config::load(Path::new(path))?)?;
-            eprintln!(
-                "tomt: installation {} (local filesystem only)",
-                service.installation_id()
-            );
-            loop {
-                print_events(service.reconcile())?;
-                thread::sleep(service.poll_interval());
-            }
-        }
+        [command, path] if command == "serve" => serve(Some(Path::new(path))),
         [command, path] if command == "reindex" => {
             let mut service = Service::open(Config::load(Path::new(path))?)?;
             Ok(if print_events(service.reindex())? {
@@ -81,7 +86,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: tomt validate <source.jsonl>\n       tomt serve <config.json>\n       tomt reindex <config.json>\n       tomt search <config.json> <client> <query> [filters-json] [fact-budget]"
+                "Usage: tomt [serve [config.json]]\n       tomt validate <source.jsonl>\n       tomt reindex <config.json>\n       tomt search <config.json> <client> <query> [filters-json] [fact-budget]"
             );
             Ok(ExitCode::from(2))
         }

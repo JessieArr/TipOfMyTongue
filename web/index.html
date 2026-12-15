@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tip Of My Tongue</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><h1>Tip Of My Tongue</h1><p>Local memory and conflict review</p></header>
+  <form id="login" hidden>
+    <label>Local client token <input id="token" type="password" autocomplete="off" required></label>
+    <button>Connect</button>
+  </form>
+  <p id="notice" role="status" aria-live="polite"></p>
+  <main id="workspace" hidden>
+    <nav class="controls" aria-label="Workspace actions">
+      <button id="add-fact" class="primary" type="button" aria-controls="fact-composer" aria-expanded="false" aria-describedby="add-fact-help" disabled>Add fact</button>
+      <button id="refresh" type="button">Refresh sources</button>
+      <button id="logout" type="button" hidden>Disconnect</button>
+    </nav>
+    <p id="add-fact-help" hidden></p>
+    <section id="fact-composer" aria-label="Add a fact" hidden></section>
+    <section aria-labelledby="sources-title"><h2 id="sources-title">Sources</h2><ul id="sources"></ul></section>
+    <section aria-labelledby="search-title">
+      <h2 id="search-title">Search</h2>
+      <form id="search" class="controls">
+        <label>Terms <input id="query" required></label>
+        <label>Source <select id="search-source"></select></label>
+        <label>Type <select id="source-type">
+          <option value="">Any</option><option>personal</option><option>project</option><option>multi-project</option><option>generic</option>
+        </select></label>
+        <label>Exact project key <input id="project"></label>
+        <label>Fact budget <input id="budget" type="number" min="0" max="100" value="20" required></label>
+        <button>Search</button>
+      </form>
+      <div id="results"></div>
+    </section>
+    <section aria-labelledby="catalog-title">
+      <h2 id="catalog-title">Browse and review</h2>
+      <div class="controls">
+        <label>Source <select id="browse-source"></select></label>
+        <label>Conflict status <select id="conflict-filter"><option>open</option><option>resolved</option><option value="">Any</option></select></label>
+        <label>Include deleted <input id="include-deleted" type="checkbox"></label>
+        <button id="new-conflict" type="button">New conflict</button>
+      </div>
+      <div class="columns"><div><h3>Facts</h3><ul id="facts"></ul></div><div><h3>Conflict review</h3><ul id="conflicts"></ul></div></div>
+      <div id="detail"></div>
+      <div id="editor"></div>
+    </section>
+  </main>
+</body>
+</html>

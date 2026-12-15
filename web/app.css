@@ -1,0 +1,21 @@
+:root { color-scheme: light dark; font: 16px system-ui, sans-serif; }
+body { margin: auto; max-width: 76rem; padding: 1rem; }
+header p { margin-top: -.6rem; }
+section, article, fieldset { border: 1px solid GrayText; border-radius: .45rem; padding: .8rem; margin: .8rem 0; }
+section h2, article h3 { margin-top: 0; }
+.controls, .columns { display: flex; flex-wrap: wrap; gap: .8rem; align-items: start; }
+.columns > * { flex: 1 1 17rem; min-width: 0; }
+label { display: grid; gap: .25rem; }
+input, textarea, select, button { font: inherit; padding: .3rem; max-width: 100%; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+button.primary:not(:disabled) { background: AccentColor; color: AccentColorText; border: 1px solid AccentColor; border-radius: .35rem; padding-inline: .85rem; font-weight: 600; }
+#fact-composer h3 { margin-top: 0; }
+textarea { width: 100%; box-sizing: border-box; }
+form label { margin-block: .35rem; }
+.controls button, .controls input, .controls select { min-height: 2rem; }
+article, li, pre { overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; }
+.warning { border-left: .25rem solid #bd8024; padding-left: .45rem; }
+.assertion { white-space: pre-wrap; }
+[hidden] { display: none; }

@@ -15,7 +15,7 @@ A source is one JSONL file, one stable source UUID, and one derived SQLite datab
 
 Project keys match exactly. Do not infer that two URLs refer to the same repository. Source UUIDs identify sources independently of their identifier or path. Source type is classification, not a permission boundary. A personal source is private only if its access policy makes it private.
 
-Bind to loopback by default. Protect browser mutations from cross-origin requests. Give API and MCP clients explicit read and write grants per source; read access does not imply write access. Off-host deployment requires explicit configuration, authentication, and TLS. Access control applies before search, expansion, and response serialization.
+Bind to loopback and protect browser mutations from cross-origin requests. Default local HTTP callers share a grant profile without authenticating; operators can opt into bearer profiles for distinct callers. Read and write grants are independent. Any future off-host deployment requires explicit configuration, authentication, and TLS. Access control applies before search, expansion, and response serialization.
 
 ## Source file and Git workflow
 

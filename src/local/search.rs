@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-use super::{Ready, Service, index};
+use super::{Ready, Service, SourceMetadata, index};
 use crate::format::{Change, ConflictStatus, FactRef, Provenance, SourceType};
 
 #[derive(Debug, Default, Deserialize)]
@@ -33,6 +33,7 @@ impl Filters {
 
 #[derive(Debug, Serialize)]
 pub struct SearchResult {
+    pub sources: Vec<SourceMetadata>,
     pub groups: Vec<MatchGroup>,
     pub facts: Vec<IndexedFact>,
     pub conflicts: Vec<IndexedConflict>,
@@ -228,7 +229,16 @@ impl Service {
                     .or_insert(conflict);
             }
         }
+        let included: BTreeSet<_> = facts
+            .keys()
+            .map(|fact| fact.source_id)
+            .chain(conflicts.keys().map(|conflict| conflict.source_id))
+            .collect();
         Ok(SearchResult {
+            sources: included
+                .into_iter()
+                .map(|id| (&available[&id].header).into())
+                .collect(),
             groups,
             facts: facts.into_values().collect(),
             conflicts: conflicts.into_values().collect(),
