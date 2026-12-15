@@ -2,6 +2,7 @@
 mod catalog;
 mod config;
 mod index;
+mod models;
 mod search;
 mod semantic;
 #[cfg(test)]
@@ -10,6 +11,7 @@ mod write;
 
 pub use catalog::*;
 pub use config::Config;
+pub use models::{LocalModel, ModelStore};
 pub use search::*;
 pub use write::WriteError;
 
@@ -43,7 +45,7 @@ pub struct Service {
 struct Slot {
     path: PathBuf,
     index_path: PathBuf,
-    embeddings: bool,
+    embedding_cache: Option<PathBuf>,
     ready: Option<Ready>,
     problem: Option<String>,
 }
@@ -67,6 +69,7 @@ impl Service {
     pub fn open(mut config: Config) -> Result<Self> {
         create_state_dir(&config.state_dir)?;
         config.state_dir = config.state_dir.canonicalize()?;
+        let semantic = select_semantic(&config).map(Arc::new);
         let mut sources = BTreeMap::new();
         for registration in &config.sources {
             let path = &registration.path;
@@ -83,6 +86,18 @@ impl Service {
                 "registered sources must be outside the state directory: {}",
                 path.display()
             );
+            let embedding_cache = semantic.as_ref().map(|_| {
+                if let Some(dir) = &config.embedding_cache_dir {
+                    dir.join(format!(
+                        "index-{}.tomt-vectors.sqlite3",
+                        registration.source_id
+                    ))
+                } else {
+                    let mut cache = path.as_os_str().to_owned();
+                    cache.push(".tomt-vectors.sqlite3");
+                    PathBuf::from(cache)
+                }
+            });
             sources.insert(
                 registration.source_id,
                 Mutex::new(Slot {
@@ -90,7 +105,7 @@ impl Service {
                     index_path: config
                         .state_dir
                         .join(format!("index-{}.sqlite3", registration.source_id)),
-                    embeddings: config.embeddings.is_some(),
+                    embedding_cache,
                     ready: None,
                     problem: None,
                 }),
@@ -104,7 +119,6 @@ impl Service {
         lock.try_lock()
             .context("lock local state directory (is another tomt process using it?)")?;
         let installation_id = installation_id(&config.state_dir)?;
-        let semantic = config.embeddings.as_ref().map(Semantic::new).map(Arc::new);
         Ok(Self {
             config,
             installation_id,
@@ -125,6 +139,13 @@ impl Service {
 
     pub(crate) fn semantic(&self) -> Option<Arc<Semantic>> {
         self.semantic.clone()
+    }
+
+    pub(crate) fn can_manage_models(&self, client: &str) -> bool {
+        self.config
+            .clients
+            .get(client)
+            .is_some_and(|grants| grants.manage_models)
     }
 
     pub(crate) fn semantic_snapshots(&mut self) -> Vec<Arc<VectorSnapshot>> {
@@ -237,8 +258,9 @@ impl Slot {
         let index = index::rebuild(&self.index_path, source)
             .with_context(|| format!("rebuild index {}", self.index_path.display()))?;
         let snapshot = self
-            .embeddings
-            .then(|| Arc::new(VectorSnapshot::new(&self.index_path, &bytes, source)));
+            .embedding_cache
+            .as_ref()
+            .map(|path| Arc::new(VectorSnapshot::new(path, &bytes, source)));
         self.ready = Some(Ready {
             bytes,
             header: source.header().clone(),
@@ -247,6 +269,35 @@ impl Slot {
         });
         Ok(())
     }
+}
+
+fn select_semantic(config: &Config) -> Option<Semantic> {
+    if let Some(ollama) = &config.embeddings {
+        return Some(Semantic::new(ollama));
+    }
+    if !config.auto_local_embeddings && config.local_embedding_model.is_none() {
+        return None;
+    }
+    let store = ModelStore::shared().ok()?;
+    let candidates = config
+        .local_embedding_model
+        .as_ref()
+        .map_or(&LocalModel::ALL[..], std::slice::from_ref);
+    for &model in candidates {
+        if store.installed(model) {
+            match Semantic::local(&store, model) {
+                Ok(semantic) => return Some(semantic),
+                Err(error) => eprintln!("tomt: could not load {}: {error:#}", model.id()),
+            }
+        } else if config.local_embedding_model.is_some() {
+            eprintln!(
+                "tomt: {} not installed; use tomt model install {}",
+                model.id(),
+                model.id()
+            );
+        }
+    }
+    None
 }
 
 fn create_state_dir(path: &Path) -> Result<()> {

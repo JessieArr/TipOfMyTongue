@@ -119,6 +119,36 @@ impl World {
 }
 
 #[tokio::test]
+async fn embedding_model_management_is_separate_from_memory_grants() {
+    let world = World::new();
+    let (status, body) = world
+        .send(Method::GET, "/api/v1/models", ALL, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["can_manage"], false);
+    assert_eq!(body["models"][0]["id"], "bge-small-en-v1.5");
+    assert_eq!(body["models"][1]["id"], "potion-base-8m");
+    let (status, _) = world
+        .send(
+            Method::POST,
+            "/api/v1/models",
+            ALL,
+            json!({"model":"potion-base-8m"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = world
+        .send(
+            Method::GET,
+            "/api/v1/models/potion-base-8m/download",
+            ALL,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn retrieval_falls_back_while_ollama_indexes_and_when_it_fails() {
     let indexing = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

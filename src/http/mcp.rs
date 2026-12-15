@@ -2,6 +2,7 @@
 use super::{
     App, Client,
     api::{self, ApiError, RetrieveRequest, non_nil, require_heads},
+    history::QuerySource,
     run,
 };
 use crate::{
@@ -157,7 +158,10 @@ impl Memory {
         Parameters(args): Parameters<RetrieveRequest>,
         context: Context,
     ) -> ToolResult {
-        let result = async { api::search(self.app.clone(), client(&context)?, args).await }.await;
+        let result = async {
+            api::search(self.app.clone(), client(&context)?, args, QuerySource::Mcp).await
+        }
+        .await;
         reply(result)
     }
 

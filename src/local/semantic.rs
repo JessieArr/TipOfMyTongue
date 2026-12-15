@@ -16,10 +16,12 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+use super::{LocalModel, ModelStore};
 use crate::format::{Change, FactRef, Source};
 
 const BATCH_SIZE: usize = 16;
 const INPUT_BYTES: usize = 4096;
+const CACHE_ID: i32 = 0x544f4d56;
 pub(super) const MAX_HITS: usize = 100;
 
 #[derive(Debug, Deserialize)]
@@ -62,6 +64,10 @@ impl EmbeddingConfig {
 pub(super) trait EmbeddingProvider: Send + Sync {
     /// Must return one vector per input, in order, or fail the whole call.
     fn embed(&self, inputs: &[&str], timeout: Duration) -> Result<Vec<Vec<f32>>>;
+
+    fn embed_query(&self, input: &str, timeout: Duration) -> Result<Vec<Vec<f32>>> {
+        self.embed(&[input], timeout)
+    }
 }
 
 struct Ollama {
@@ -106,6 +112,7 @@ pub(crate) struct Semantic {
     model_key: Vec<u8>,
     dimensions: usize,
     min_similarity: f64,
+    pub(crate) local_model: Option<LocalModel>,
 }
 
 impl Semantic {
@@ -139,21 +146,44 @@ impl Semantic {
             model_key: digest(key.to_string().as_bytes()),
             dimensions: config.dimensions,
             min_similarity: config.min_similarity,
+            local_model: None,
         }
     }
 
+    pub(super) fn local(store: &ModelStore, model: LocalModel) -> Result<Self> {
+        let dimensions = model.dimensions();
+        let key = format!(
+            "cpu/fact-input-v1/{}/{}/{dimensions}",
+            model.id(),
+            model.revision()
+        );
+        Ok(Self {
+            provider: store.load(model)?,
+            model_key: digest(key.as_bytes()),
+            dimensions,
+            min_similarity: default_similarity(),
+            local_model: Some(model),
+        })
+    }
+
     fn embed(&self, inputs: &[&str], timeout: Duration) -> Result<Vec<Vec<u8>>> {
-        let vectors = self.provider.embed(inputs, timeout)?;
-        ensure!(vectors.len() == inputs.len(), "unexpected embedding count");
+        self.normalize(self.provider.embed(inputs, timeout)?, inputs.len())
+    }
+
+    fn normalize(&self, vectors: Vec<Vec<f32>>, count: usize) -> Result<Vec<Vec<u8>>> {
+        ensure!(vectors.len() == count, "unexpected embedding count");
         vectors
             .into_iter()
             .map(|v| {
                 // Normalize in f64 before converting to sqlite-vec's native f32 blob.
                 let norm = v.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>().sqrt();
                 ensure!(
-                    v.len() == self.dimensions && norm.is_finite() && norm > 0.0,
+                    v.len() == self.dimensions && norm.is_finite(),
                     "invalid embedding vector"
                 );
+                if norm == 0.0 {
+                    return Ok(Vec::new()); // No known tokens; not a semantic candidate.
+                }
                 Ok(v.into_iter()
                     .flat_map(|x| ((f64::from(x) / norm) as f32).to_ne_bytes())
                     .collect())
@@ -162,12 +192,21 @@ impl Semantic {
     }
 
     pub(crate) fn query(&self, input: &str) -> Option<Vec<u8>> {
-        self.embed(&[input], Duration::from_secs(3)).ok()?.pop()
+        let vectors = self
+            .provider
+            .embed_query(input, Duration::from_secs(3))
+            .ok()?;
+        self.normalize(vectors, 1)
+            .ok()?
+            .pop()
+            .filter(|vector| !vector.is_empty())
     }
 
-    /// Outside the service lock: there is at most one publisher per state directory.
+    /// Outside the service lock. Cache publications are atomic.
     pub(crate) fn update(&self, snapshot: &Snapshot, stopping: &AtomicBool) -> Result<()> {
-        let prior = connect(&snapshot.path, true).ok().filter(|db| {
+        let old_cache = open_cache(&snapshot.path)?;
+        let replacing = old_cache.is_some();
+        let prior = old_cache.filter(|db| {
             db.query_row("SELECT model FROM metadata", [], |r| r.get::<_, Vec<u8>>(0))
                 .is_ok_and(|key| key == self.model_key)
         });
@@ -177,8 +216,11 @@ impl Semantic {
         {
             return Ok(());
         }
-        let file = NamedTempFile::new_in(snapshot.path.parent().context("missing index parent")?)?;
+        let parent = snapshot.path.parent().context("missing index parent")?;
+        super::create_state_dir(parent)?;
+        let file = NamedTempFile::new_in(parent)?;
         let mut db = connect(file.path(), false)?;
+        db.pragma_update(None, "application_id", CACHE_ID)?;
         let tx = db.transaction()?;
         tx.execute_batch(
             "CREATE TABLE metadata (model BLOB NOT NULL, snapshot BLOB NOT NULL);
@@ -188,7 +230,7 @@ impl Semantic {
         {
             let mut insert = tx.prepare("INSERT INTO vectors VALUES (?1, ?2, ?3, ?4)")?;
             let mut reuse = prior.as_ref().and_then(|db| db.prepare(
-                "SELECT vector FROM vectors WHERE revision = ?1 AND content = ?2 AND length(vector) = ?3"
+                "SELECT vector FROM vectors WHERE revision = ?1 AND content = ?2 AND length(vector) IN (0, ?3)"
             ).ok());
             for chunk in snapshot.facts.chunks(BATCH_SIZE) {
                 if stopping.load(Ordering::Relaxed) {
@@ -239,7 +281,11 @@ impl Semantic {
         tx.commit()?;
         drop(db);
         drop(prior);
-        file.persist(&snapshot.path)?;
+        if replacing && open_cache(&snapshot.path)?.is_some() {
+            file.persist(&snapshot.path)?;
+        } else {
+            file.persist_noclobber(&snapshot.path)?;
+        }
         Ok(())
     }
 
@@ -258,7 +304,7 @@ impl Semantic {
         snapshot: &Snapshot,
         query: &[u8],
     ) -> Result<Vec<Hit>> {
-        let db = connect(&snapshot.path, true)?;
+        let db = open_cache(&snapshot.path)?.context("semantic snapshot not ready")?;
         ensure!(
             self.is_current(&db, snapshot),
             "semantic snapshot not ready"
@@ -267,7 +313,7 @@ impl Semantic {
         // sqlite-vec performs a portable, exact scan; no external extension is loaded.
         let mut stmt = db.prepare(
             "SELECT resource, revision, distance FROM (
-            SELECT resource, revision, vec_distance_l2(vector, ?1) AS distance FROM vectors
+            SELECT resource, revision, CASE WHEN length(vector) > 0 THEN vec_distance_l2(vector, ?1) END AS distance FROM vectors
         ) WHERE distance <= ?2 ORDER BY distance, resource, revision",
         )?;
         let mut rows = stmt.query(params![query, (2.0 * (1.0 - self.min_similarity)).sqrt()])?;
@@ -306,7 +352,7 @@ struct FactInput {
 }
 
 impl Snapshot {
-    pub(super) fn new(index_path: &Path, bytes: &str, source: &Source) -> Self {
+    pub(super) fn new(cache_path: &Path, bytes: &str, source: &Source) -> Self {
         let facts = source
             .revisions()
             .iter()
@@ -336,7 +382,7 @@ impl Snapshot {
             })
             .collect();
         Self {
-            path: index_path.with_extension("vectors.sqlite3"),
+            path: cache_path.to_owned(),
             digest: digest(bytes.as_bytes()),
             facts,
         }
@@ -345,6 +391,25 @@ impl Snapshot {
 
 fn digest(bytes: &[u8]) -> Vec<u8> {
     Sha256::digest(bytes).to_vec()
+}
+
+fn open_cache(path: &Path) -> Result<Option<Connection>> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_file(),
+        "embedding cache path is not a regular file"
+    );
+    let db = connect(path, true)?;
+    let id: i32 = db.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    ensure!(
+        id == CACHE_ID,
+        "refusing to replace a file that is not a Tomt embedding cache"
+    );
+    Ok(Some(db))
 }
 
 fn connect(path: &Path, read_only: bool) -> Result<Connection> {

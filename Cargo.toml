@@ -5,11 +5,14 @@ edition = "2024"
 description = "Local memory daemon with Git-friendly JSONL, browser UI, and MCP"
 readme = "README.md"
 license-file = "LICENSE.md"
-exclude = ["/.tomt/", "/memory.jsonl", "/tests/mcp-client/node_modules/"]
+exclude = ["/.tomt/", "/memory.jsonl", "**/*.tomt-vectors.sqlite3", "/tests/mcp-client/node_modules/"]
 
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+candle-core = "0.9.2"
+candle-nn = "0.9.2"
+candle-transformers = "0.9.2"
 chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
 rmcp = { version = "3.14", default-features = false, features = ["macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.38", features = ["bundled"] }
@@ -21,8 +24,10 @@ sqlite-vec = "=0.1.9"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-ureq = { version = "3", default-features = false, features = ["json"] }
+tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["io"] }
+tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]

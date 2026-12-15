@@ -80,7 +80,25 @@ Each enabled HTTP client needs a distinct random token. Keep the token out of Gi
 
 ## Opt into hybrid search
 
-The default is lexical-only and runs without a provider. To opt in, run Ollama on the same machine, install a **local** embedding model (for example, `ollama pull embeddinggemma`), and add this top-level config entry:
+### Run a model inside Tomt
+
+Install either model, then start or restart Tomt. No config file, Ollama process, GPU, or Python installation is required for the default workspace.
+
+```sh
+tomt model install potion-base-8m    # ~31 MB, static token embeddings, 256 dimensions
+tomt model install bge-small-en-v1.5 # ~134 MB, CPU transformer, 384 dimensions
+tomt model list
+```
+
+You can also open **Embedding models** in the web UI to view installed models, install one, or download a copy of an installed bundle. The default browser profile can manage models; clients in an explicit profile need `"manage_models": true` to install or export them. This is independent of memory grants and is not an MCP tool.
+
+Tomt downloads pinned tokenizer and SafeTensors artifacts from [Potion Base 8M](https://huggingface.co/minishlab/potion-base-8M) or [BGE Small EN v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (both MIT), verifies their checksums, and stores one `.tomtmodel` bundle per model in `~/.tomt/`. This location is shared across workspaces. Downloads require internet access, but inference runs entirely inside Tomt and never uploads memory. Bundles can be copied to another machine's `~/.tomt/` for offline use.
+
+At startup Tomt prefers a configured Ollama provider; otherwise it loads an installed local model, preferring BGE when both are available. To select Potion explicitly, set `"local_embedding_model": "potion-base-8m"` in the top-level config. To disable auto-detection, set `"auto_local_embeddings": false` without selecting a provider. Without a usable provider, search is lexical-only.
+
+### Use Ollama instead
+
+To override local inference, run Ollama on the same machine, install an embedding model (for example, `ollama pull embeddinggemma`), and add this top-level config entry:
 
 ```json
 "embeddings": {
@@ -94,11 +112,17 @@ The default is lexical-only and runs without a provider. To opt in, run Ollama o
 
 Set `dimensions` to the model's output size. Set `model_version` to a stable identifier for the installed model weights, ideally the model digest, and **change it whenever the weights behind the tag change**. `min_similarity` is an optional cosine similarity threshold (0–1, default 0.45); tune it against your own queries. The daemon connects only to a literal loopback address, without redirects or a proxy. Only point it at a provider that runs the model locally; don't use an Ollama cloud model or a local forwarding proxy for private memory.
 
-Enabling this setting sends query text and the current assertions and tags of **all registered sources**, including sources restricted by client grants, to the configured local provider for indexing. Each fact's embedding input is capped at 4096 bytes. Tomt does not send provenance, conflict records, or revision history to the provider. SQLite and sqlite-vec are bundled; no system SQLite or extension file is required.
+With Ollama configured, Tomt sends query text and the current assertions and tags of **all registered sources**, including sources restricted by client grants, to that loopback process. It does not send provenance, conflict records, or revision history. Installing a model in Tomt does not override an Ollama config; remove the `embeddings` entry and restart to switch back to in-process inference.
+
+### Cache and recover embeddings
+
+Each fact's embedding input is capped at 4096 bytes. SQLite and sqlite-vec are bundled; no system SQLite or extension file is required.
 
 The daemon builds vector snapshots in the background. It uses hybrid ranking only when all selected, readable, available sources have current snapshots and the query embedding succeeds. Otherwise it returns lexical results. Slow embedding requests do not hold the daemon's service lock. `ranking` in the response identifies the path used. Offline `search` can use current snapshots made by `serve`; offline `reindex` rebuilds the file projection, not the vector cache.
 
-`index-*.vectors.sqlite3` files in the state directory are disposable. A cache never contributes hits for an invalid or changed source until it matches the current validated file and model. Old cache files can remain on disk after edits, failed builds, unregistering a source, or disabling embeddings. Stop the daemon and delete the corresponding vector file to purge cached vectors or force a full semantic rebuild; restarting `serve` with embeddings enabled rebuilds what it needs.
+By default, Tomt stores an embedding cache beside each source, for example `memory.jsonl.tomt-vectors.sqlite3`. For read-only source directories, or to keep vectors outside a checkout, set a top-level `"embedding_cache_dir": "./private-cache"` (relative to the config file, or absolute). Tomt then writes `index-<source-id>.tomt-vectors.sqlite3` there. Keep `*.tomt-vectors.sqlite3` out of Git and protect the cache like the source data. Legacy `index-*.vectors.sqlite3` files in the state directory are no longer used and can be deleted.
+
+Caches are disposable. A cache never contributes hits for an invalid or changed source until it matches the current validated file and model. Old cache files can remain after edits, failed builds, unregistering a source, or disabling embeddings. Stop the daemon and delete the corresponding vector cache to purge it or force a rebuild; restarting `serve` with a provider rebuilds what it needs.
 
 ## Search and mutations
 

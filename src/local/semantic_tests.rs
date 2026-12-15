@@ -99,6 +99,16 @@ fn hybrid_rankings_and_cache_lifecycle() {
         "partially indexed sources do not skew results"
     );
     update(&mut service);
+    assert!(
+        dir.path()
+            .join("project.jsonl.tomt-vectors.sqlite3")
+            .is_file()
+    );
+    assert!(
+        dir.path()
+            .join("multi.jsonl.tomt-vectors.sqlite3")
+            .is_file()
+    );
     let exact = search(&mut service, "8080");
     assert_eq!(exact.ranking, Ranking::Hybrid);
     assert_eq!(
@@ -177,11 +187,25 @@ fn hybrid_rankings_and_cache_lifecycle() {
     drop(service);
 
     config["embeddings"]["model_version"] = json!("v2");
+    config["embedding_cache_dir"] = json!("private-cache");
     save_config(&config);
     let mut service = open();
     assert_eq!(search(&mut service, "9090").ranking, Ranking::Lexical);
+    let cache_dir = dir.path().join("private-cache");
+    fs::create_dir(&cache_dir).unwrap();
+    let cache = cache_dir.join(format!("index-{PROJECT}.tomt-vectors.sqlite3"));
+    fs::write(&cache, "unrelated file").unwrap();
+    let semantic = service.semantic().unwrap();
+    assert!(
+        semantic
+            .update(&service.semantic_snapshots()[0], &AtomicBool::new(false))
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&cache).unwrap(), "unrelated file");
+    fs::remove_file(&cache).unwrap();
     model.seen.lock().unwrap().clear();
     update(&mut service);
+    assert!(cache.is_file());
     assert_eq!(
         model.seen.lock().unwrap().len(),
         4,

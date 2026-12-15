@@ -18,4 +18,8 @@ article, li, pre { overflow-wrap: anywhere; }
 pre { white-space: pre-wrap; }
 .warning { border-left: .25rem solid #bd8024; padding-left: .45rem; }
 .assertion { white-space: pre-wrap; }
+#query-history { max-block-size: 20rem; overflow: auto; }
+#query-history li { margin-block-end: .5rem; }
+#model-settings { margin: .8rem 0; }
+#model-settings li { margin-block-end: .5rem; }
 [hidden] { display: none; }

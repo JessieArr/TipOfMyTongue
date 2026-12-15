@@ -112,6 +112,7 @@ impl Workspace {
         fs::write(workspace.path("private.jsonl"), private).unwrap();
         let config = json!({
             "state_dir": "state",
+            "auto_local_embeddings": false,
             "sources": [
                 {"source_id": id(PROJECT_SOURCE), "path": "project.jsonl"},
                 {"source_id": id(MULTI_SOURCE), "path": "multi.jsonl"},

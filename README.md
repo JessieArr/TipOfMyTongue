@@ -1,6 +1,6 @@
 # Tip Of My Tongue
 
-`tomt` is a local Rust memory daemon with an embedded browser UI and a versioned HTTP API and MCP over Streamable HTTP. Git-friendly JSONL files are the source of truth, and bundled SQLite provides rebuildable full-text indexes. Optional hybrid search uses bundled sqlite-vec and a local Ollama embedding model.
+`tomt` is a local Rust memory daemon with an embedded browser UI and a versioned HTTP API and MCP over Streamable HTTP. Git-friendly JSONL files are the source of truth, and bundled SQLite provides rebuildable full-text indexes. Optional hybrid search uses bundled sqlite-vec and an in-process [embedding model](docs/local-daemon.md#opt-into-hybrid-search). Ollama is also supported, but not required.
 
 Run `cargo run --locked` (or `tomt` if installed) with no arguments to start in the current directory. The first run creates `memory.jsonl` and a private `.tomt/` state directory. Open [http://127.0.0.1:8765](http://127.0.0.1:8765) to read and edit without signing in. Bearer authentication is an [optional setting](docs/local-daemon.md#opt-into-bearer-authentication).
 

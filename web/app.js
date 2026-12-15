@@ -37,7 +37,7 @@ function submit(form, perform, onError = report) {
     try { await perform(); } catch (error) { onError(error); } finally { if (button) button.disabled = false; }
   });
 }
-async function api(path, method = "GET", payload) {
+async function api(path, method = "GET", payload, asBlob = false) {
   const current = session;
   if (!current) throw new Error("Not connected to the local daemon.");
   const headers = {};
@@ -47,7 +47,8 @@ async function api(path, method = "GET", payload) {
     method, headers, body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: current.abort.signal, credentials: "omit", redirect: "error", cache: "no-store",
   });
-  const data = await response.json();
+  const data = response.status === 204 ? null
+    : asBlob && response.ok ? await response.blob() : await response.json();
   if (current !== session) throw new DOMException("Disconnected", "AbortError");
   if (!response.ok) {
     const error = new Error(data.error?.message ?? `Request failed (${response.status})`);
@@ -94,6 +95,12 @@ function disconnect() {
   sources = [];
   closeFactComposer();
   for (const id of ["results", "sources", "facts", "conflicts", "detail", "editor", "search-source", "browse-source"]) $(id).replaceChildren();
+  $("query-history").replaceChildren();
+  $("query-history").hidden = true;
+  $("query-history-status").textContent = "";
+  $("model-settings").open = false;
+  $("model-status").textContent = "";
+  $("models").replaceChildren();
   $("search").reset();
   $("include-deleted").checked = false;
   $("conflict-filter").value = "open";
@@ -200,6 +207,71 @@ submit($("search"), async () => {
     output.append(section);
   }
 });
+
+$("load-query-history").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const entries = await api("/query-history");
+    const list = $("query-history");
+    list.replaceChildren(...entries.map((entry) => {
+      const item = node("li");
+      const timestamp = node("time", new Date(entry.completed_at).toLocaleString());
+      timestamp.dateTime = entry.completed_at;
+      const source = entry.source === "mcp" ? "MCP" : "API";
+      item.append(timestamp, ` · ${source} · ${entry.result_count} ${entry.result_count === 1 ? "result" : "results"}`,
+        node("div", entry.prompt, "assertion"));
+      return item;
+    }));
+    list.hidden = !entries.length;
+    $("query-history-status").textContent = entries.length ? "" : "No recent searches for this client.";
+  } catch (error) {
+    report(error);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function refreshModels() {
+  const status = await api("/models");
+  $("model-status").textContent = status.provider === "ollama" ? "Ollama is configured and takes precedence."
+    : status.active_model ? `Active local model: ${status.models.find(item => item.id === status.active_model)?.label ?? status.active_model}.`
+    : "No embedding provider is active. Install a model and restart Tomt to enable hybrid search.";
+  $("models").replaceChildren(...status.models.map((model) => {
+    const item = node("li", `${model.label} — ${model.installed ? "installed" : "not installed"} (~${Math.round(model.bytes / 1e6)} MB) `);
+    if (status.can_manage && !model.installed) {
+      const button = action("Install model", async () => {
+        button.disabled = true;
+        $("model-status").textContent = `Downloading ${model.label}…`;
+        try {
+          await api("/models", "POST", { model: model.id });
+          await refreshModels();
+          $("model-status").textContent += " Installation complete. Restart Tomt to pick up local models.";
+        } finally { button.disabled = false; }
+      });
+      item.append(button);
+    } else if (status.can_manage && model.installed) {
+      const button = action("Download a copy", async () => {
+        button.disabled = true;
+        try {
+          const blob = await api(`/models/${encodeURIComponent(model.id)}/download`, "GET", undefined, true);
+          const url = URL.createObjectURL(blob);
+          const link = node("a");
+          link.href = url;
+          link.download = `${model.id}.tomtmodel`;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        } finally { button.disabled = false; }
+      });
+      item.append(button);
+    }
+    return item;
+  }));
+}
+$("model-settings").addEventListener("toggle", () => {
+  if ($("model-settings").open && session) refreshModels().catch(report);
+});
+$("refresh-models").addEventListener("click", () => refreshModels().catch(report));
 
 function summary(resource) {
   const first = resource.heads.find((head) => head.change.kind !== "tombstone")?.change;

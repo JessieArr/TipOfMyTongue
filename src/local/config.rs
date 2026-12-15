@@ -1,4 +1,4 @@
-use super::{create_state_dir, read_source, semantic::EmbeddingConfig, sync_parent};
+use super::{LocalModel, create_state_dir, read_source, semantic::EmbeddingConfig, sync_parent};
 use crate::format::{Header, Record, Source, SourceType, VERSION};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -33,6 +33,10 @@ pub struct Config {
     #[serde(default = "default_listen")]
     pub(crate) listen: SocketAddr,
     pub(super) embeddings: Option<EmbeddingConfig>,
+    pub(super) local_embedding_model: Option<LocalModel>,
+    #[serde(default = "auto_local_embeddings")]
+    pub(super) auto_local_embeddings: bool,
+    pub(super) embedding_cache_dir: Option<PathBuf>,
     auth: Option<AuthMode>,
     anonymous_client: Option<String>,
 }
@@ -52,6 +56,12 @@ pub(super) struct Grants {
     #[serde(default)]
     pub write: BTreeSet<Uuid>,
     pub(super) token_env: Option<String>,
+    #[serde(default)]
+    pub(super) manage_models: bool,
+}
+
+fn auto_local_embeddings() -> bool {
+    true
 }
 
 fn default_poll_ms() -> u64 {
@@ -115,6 +125,7 @@ impl Config {
             read: [source_id].into(),
             write: [source_id].into(),
             token_env: None,
+            manage_models: true,
         };
         Ok(Self {
             state_dir,
@@ -123,6 +134,9 @@ impl Config {
             poll_ms: default_poll_ms(),
             listen: default_listen(),
             embeddings: None,
+            local_embedding_model: None,
+            auto_local_embeddings: true,
+            embedding_cache_dir: None,
             auth: None,
             anonymous_client: None,
         })
@@ -162,6 +176,7 @@ impl Config {
                     read: ids.clone(),
                     write: ids,
                     token_env: None,
+                    manage_models: true,
                 },
             );
         }
@@ -192,6 +207,10 @@ impl Config {
         );
         ensure!(!config.state_dir.as_os_str().is_empty(), "empty state_dir");
         config.state_dir = base.join(&config.state_dir);
+        if let Some(cache) = &mut config.embedding_cache_dir {
+            ensure!(!cache.as_os_str().is_empty(), "empty embedding_cache_dir");
+            *cache = base.join(&*cache);
+        }
         if let Some(embeddings) = &config.embeddings {
             embeddings.validate()?;
         }

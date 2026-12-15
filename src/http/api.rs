@@ -1,4 +1,8 @@
-use super::{App, Client, run};
+use super::{
+    App, Client,
+    history::{Entry, QuerySource},
+    run,
+};
 use crate::{
     format::ResourceKind,
     local::{
@@ -24,6 +28,12 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/sources", get(sources))
         .route("/retrieve", post(retrieve))
+        .route("/query-history", get(query_history))
+        .route(
+            "/models",
+            get(super::models::list).post(super::models::install),
+        )
+        .route("/models/{model}/download", get(super::models::download))
         .route("/sources/{source}/{collection}", get(list).post(create))
         .route(
             "/sources/{source}/{collection}/{id}",
@@ -159,7 +169,7 @@ impl From<CatalogError> for ApiError {
     }
 }
 
-fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+pub(super) fn body<T>(value: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     value.map(|Json(inner)| inner).map_err(|rejection| {
         let status = rejection.status();
         let message = match status {
@@ -214,13 +224,16 @@ async fn retrieve(
     Extension(client): Extension<Client>,
     payload: Result<Json<RetrieveRequest>, JsonRejection>,
 ) -> Result<Json<SearchResult>, ApiError> {
-    Ok(Json(search(app, client, body(payload)?).await?))
+    Ok(Json(
+        search(app, client, body(payload)?, QuerySource::Api).await?,
+    ))
 }
 
 pub(super) async fn search(
     app: Arc<App>,
     client: Client,
     request: RetrieveRequest,
+    source: QuerySource,
 ) -> Result<SearchResult, ApiError> {
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 4096
@@ -246,8 +259,8 @@ pub(super) async fn search(
     } else {
         None
     };
-    run(app, move |service| {
-        service
+    run(app.clone(), move |service| {
+        let result = service
             .search_with_embedding(
                 &client.0,
                 &request.prompt,
@@ -258,9 +271,22 @@ pub(super) async fn search(
             .map_err(|error| {
                 eprintln!("tomt: search failed: {error:#}");
                 ApiError::internal()
-            })
+            })?;
+        app.query_history
+            .lock()
+            .map_err(|_| ApiError::internal())?
+            .record(client.0, request.prompt, result.groups.len(), source);
+        Ok(result)
     })
     .await
+}
+
+async fn query_history(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+) -> Result<Json<Vec<Entry>>, ApiError> {
+    let history = app.query_history.lock().map_err(|_| ApiError::internal())?;
+    Ok(Json(history.entries_for(&client.0)))
 }
 
 async fn sources(

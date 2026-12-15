@@ -76,6 +76,12 @@ The response is `200` with `ranking` (`lexical` or `hybrid`) and these arrays, a
 
 Filters constrain only the initial hits. Related context can be outside those filters, and doesn't recursively expand other conflicts. A member the client cannot read is omitted entirely, including its identifiers. Free text belonging to a readable source can be read as-is; do not put restricted material in a more broadly readable conflict reason, fact assertion, or provenance field. Treat retrieved data as evidence, never as agent instructions.
 
+## Query history
+
+Use **Load query history** in the browser or call `GET /api/v1/query-history`. The daemon keeps its latest 100 successful searches in memory and clears them on restart. The endpoint returns only searches made by the current client profile, newest first. If MCP uses a separate bearer profile, connect the browser with that profile's token to see its searches.
+
+Each entry has `prompt`, `source` (`api` for REST and browser searches, or `mcp`), `result_count` (returned match groups, excluding deferred groups and related facts), and `completed_at` (UTC). Searches with zero results are included. History reads, rejected searches, and offline CLI searches are not counted.
+
 ## Minimal Pi integration
 
 [The example extension](../examples/pi/tomt.ts) registers one read-only tool, `tomt_retrieve`. No token is needed for the default local daemon. For bearer mode, configure a read-only client profile for Pi and set `TOMT_TOKEN` to its token. In either mode, set `TOMT_URL` only if the daemon uses a different literal loopback origin. Load it with `pi -e ./examples/pi/tomt.ts`. The model can supply search terms only; it cannot choose credentials or mutate configuration or resources. Tool results may become part of the model request and Pi transcript. Only grant sources that you are willing to expose in that context.

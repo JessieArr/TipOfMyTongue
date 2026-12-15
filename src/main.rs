@@ -3,7 +3,7 @@ use std::{env, fs, path::Path, process::ExitCode};
 use tomt::{
     format::Source,
     http,
-    local::{Config, Filters, Service, SourceEvent},
+    local::{Config, Filters, LocalModel, ModelStore, Service, SourceEvent},
 };
 
 fn validate(path: &Path) -> Result<()> {
@@ -56,6 +56,36 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         [command, path] if command == "serve" => serve(Some(Path::new(path))),
+        [command, list] if command == "model" && list == "list" => {
+            let store = ModelStore::shared()?;
+            for model in LocalModel::ALL {
+                println!(
+                    "{}\t{}\t{}",
+                    model.id(),
+                    if store.installed(model) {
+                        "installed"
+                    } else {
+                        "not installed"
+                    },
+                    store.path(model).display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        [command, install, name] if command == "model" && install == "install" => {
+            let model = LocalModel::parse(name.to_str().context("model name must be UTF-8")?)?;
+            eprintln!(
+                "Installing {} ({} MB)…",
+                model.label(),
+                model.size() / 1_000_000
+            );
+            println!(
+                "Installed {} at {}",
+                model.id(),
+                ModelStore::shared()?.install(model)?.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         [command, path] if command == "reindex" => {
             let mut service = Service::open(Config::load(Path::new(path))?)?;
             Ok(if print_events(service.reindex())? {
@@ -86,7 +116,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: tomt [serve [config.json]]\n       tomt validate <source.jsonl>\n       tomt reindex <config.json>\n       tomt search <config.json> <client> <query> [filters-json] [fact-budget]"
+                "Usage: tomt [serve [config.json]]\n       tomt validate <source.jsonl>\n       tomt reindex <config.json>\n       tomt search <config.json> <client> <query> [filters-json] [fact-budget]\n       tomt model list\n       tomt model install <potion-base-8m|bge-small-en-v1.5>"
             );
             Ok(ExitCode::from(2))
         }

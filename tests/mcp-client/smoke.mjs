@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -19,6 +19,7 @@ const binary = process.env.TOMT_BIN ? resolve(process.env.TOMT_BIN) : fileURLToP
 const project = "00000002-0000-4000-8000-000000000000";
 const multi = "00000003-0000-4000-8000-000000000000";
 const sharedFact = "00000106-0000-4000-8000-000000000000";
+const modelHome = process.env.TOMT_MODEL_HOME;
 const token = () => randomBytes(32).toString("hex");
 const fact = assertion => ({ kind: "fact", assertion, provenance: [{ kind: "person", name: "Smoke test" }] });
 
@@ -83,7 +84,7 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
       await copyFile(new URL(`../fixtures/${name}.jsonl`, import.meta.url), join(directory, `${name}.jsonl`));
     }
     await writeFile(config, JSON.stringify({
-      state_dir: "state", listen: "127.0.0.1:0", auth: "bearer",
+      state_dir: "state", listen: "127.0.0.1:0", auth: "bearer", auto_local_embeddings: false,
       sources: [{ source_id: project, path: "project.jsonl" }, { source_id: multi, path: "multi-project.jsonl" }],
       clients: {
         editor: { read: [project, multi], write: [project], token_env: "TOMT_SMOKE_EDITOR" },
@@ -116,6 +117,28 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     assert.deepEqual((await call(viewer, "list_sources")).sources.map(s => s.source_id), [project]);
     const ports = await call(editor, "search_memories", { prompt: "port" });
     assert.deepEqual(new Set(ports.groups.map(g => g.matched.source_id)), new Set([project, multi]));
+
+    const apiSearch = await fetch(new URL("/api/v1/retrieve", daemon.origin), {
+      method: "POST", headers: { ...headers, ...editorAuth }, body: JSON.stringify({ prompt: "offline help" }),
+    });
+    const apiResult = await apiSearch.json();
+    assert.equal(apiSearch.status, 200);
+    assert.equal(apiResult.groups.length, 1);
+    const invalidSearch = await fetch(new URL("/api/v1/retrieve", daemon.origin), {
+      method: "POST", headers: { ...headers, ...editorAuth }, body: JSON.stringify({ prompt: "" }),
+    });
+    assert.equal(invalidSearch.status, 400);
+    const historyUrl = new URL("/api/v1/query-history", daemon.origin);
+    assert.equal((await fetch(historyUrl)).status, 401);
+    const history = await (await fetch(historyUrl, { headers: editorAuth })).json();
+    assert.deepEqual(history.map(({ prompt, source, result_count }) => ({ prompt, source, result_count })), [
+      { prompt: "offline help", source: "api", result_count: 1 },
+      { prompt: "port", source: "mcp", result_count: ports.groups.length },
+    ]);
+    assert.deepEqual(await (await fetch(historyUrl, {
+      headers: { Authorization: `Bearer ${credentials.TOMT_SMOKE_VIEWER}` },
+    })).json(), []);
+
 
     await call(viewer, "create_resource", { source_id: project, snapshot: fact("Forbidden") }, "forbidden");
     await call(editor, "create_resource", { source_id: multi, snapshot: fact("Read-only source") }, "forbidden");
@@ -153,6 +176,7 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     for (const name of indexes) await rm(join(state, name));
     daemon = await start(config, credentials);
     editor = await connect(daemon.origin, credentials.TOMT_SMOKE_EDITOR);
+    assert.deepEqual(await (await fetch(new URL("/api/v1/query-history", daemon.origin), { headers: editorAuth })).json(), []);
     const recovered = await call(editor, "search_memories", { prompt: "smoke9337" });
     assert.equal(recovered.facts[0].versions[0].revision_id, updated.revision_id);
     await call(editor, "delete_resource", { ...ref, kind: "fact", expected_heads: [updated.revision_id] });
@@ -163,6 +187,61 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
   } finally {
     await editor?.close();
     await viewer?.close();
+    await daemon?.stop();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("installed CPU models are discovered, served, and used without Ollama", { skip: !modelHome, timeout: 30000 }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "tomt-local-models-"));
+  let daemon;
+  try {
+    const bytes = await readFile(new URL("../fixtures/project.jsonl", import.meta.url), "utf8");
+    await writeFile(join(directory, "memory.jsonl"), bytes.replace("The application uses port 8080.", "The most delicious apples are Gala apples"));
+    const config = join(directory, "config.json");
+    const env = { HOME: resolve(modelHome), USERPROFILE: resolve(modelHome) };
+    for (const model of ["bge-small-en-v1.5", "potion-base-8m"]) {
+      await writeFile(config, JSON.stringify({
+        state_dir: "state", listen: "127.0.0.1:0", poll_ms: 100,
+        sources: [{ source_id: project, path: "memory.jsonl" }],
+        ...(model === "potion-base-8m" ? { local_embedding_model: model, embedding_cache_dir: "cache" } : {}),
+      }));
+      daemon = await start(config, env);
+      const url = new URL("/api/v1/models", daemon.origin);
+      const { provider, active_model, can_manage, models } = await (await fetch(url)).json();
+      assert.equal(provider, "local");
+      assert.equal(active_model, model);
+      assert.equal(can_manage, true);
+      assert(models.every(item => item.installed));
+      let result;
+      for (let tries = 0; tries < 40; tries++) {
+        const response = await fetch(new URL("/api/v1/retrieve", daemon.origin), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: "best type of apples" }),
+        });
+        assert.equal(response.status, 200);
+        result = await response.json();
+        if (result.ranking === "hybrid") break;
+        await delay(100);
+      }
+      assert.equal(result.ranking, "hybrid");
+      assert(result.facts.some(fact => fact.versions.some(version => version.assertion.includes("Gala apples"))));
+      if (model === "potion-base-8m") {
+        const installed = await fetch(url, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model }),
+        });
+        assert.equal(installed.status, 204);
+        const download = await fetch(new URL(`/api/v1/models/${model}/download`, daemon.origin));
+        assert.equal(download.status, 200);
+        assert.equal(download.headers.get("Content-Disposition"), `attachment; filename="${model}.tomtmodel"`);
+        const bundle = await readFile(join(env.HOME, ".tomt", `${model}.tomtmodel`));
+        assert(Buffer.from(await download.arrayBuffer()).equals(bundle));
+      }
+      await daemon.stop();
+      daemon = undefined;
+    }
+    assert((await readdir(directory)).includes("memory.jsonl.tomt-vectors.sqlite3"));
+    assert.deepEqual(await readdir(join(directory, "cache")), [`index-${project}.tomt-vectors.sqlite3`]);
+  } finally {
     await daemon?.stop();
     await rm(directory, { recursive: true, force: true });
   }

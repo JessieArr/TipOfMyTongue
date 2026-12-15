@@ -37,6 +37,18 @@
       </form>
       <div id="results"></div>
     </section>
+    <details id="model-settings">
+      <summary>Embedding models</summary>
+      <p id="model-status" role="status"></p>
+      <button id="refresh-models" type="button">Refresh models</button>
+      <ul id="models"></ul>
+    </details>
+    <section aria-labelledby="query-history-title">
+      <h2 id="query-history-title">Query history</h2>
+      <button id="load-query-history" type="button">Load query history</button>
+      <p id="query-history-status" role="status"></p>
+      <ol id="query-history" aria-label="Recent queries, newest first" hidden></ol>
+    </section>
     <section aria-labelledby="catalog-title">
       <h2 id="catalog-title">Browse and review</h2>
       <div class="controls">

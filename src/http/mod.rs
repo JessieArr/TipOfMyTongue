@@ -1,6 +1,8 @@
 //! Loopback-only HTTP transport and embedded operator UI.
 mod api;
+mod history;
 mod mcp;
+mod models;
 #[cfg(test)]
 mod tests;
 
@@ -30,8 +32,10 @@ const MAX_BODY_BYTES: usize = 64 * 1024;
 
 struct App {
     service: Mutex<Service>,
+    query_history: Mutex<history::QueryHistory>,
     semantic: Option<Arc<crate::local::Semantic>>,
     query_slot: Arc<Semaphore>,
+    model_install_slot: Arc<Semaphore>,
     authority: String,
     origin: String,
     access: Access,
@@ -192,7 +196,9 @@ fn app(service: Service, addr: SocketAddr, access: Access) -> Arc<App> {
     Arc::new(App {
         semantic: service.semantic(),
         query_slot: Arc::new(Semaphore::new(1)),
+        model_install_slot: Arc::new(Semaphore::new(1)),
         service: Mutex::new(service),
+        query_history: Mutex::default(),
         origin: format!("http://{authority}"),
         authority,
         access,
