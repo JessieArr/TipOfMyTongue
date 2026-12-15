@@ -39,6 +39,8 @@ See the [hybrid search setup and recovery guide](local-daemon.md#opt-into-hybrid
 
 ## 5. Deliver MCP and package the release
 
+See the [MCP tool contract](mcp.md) and [release packaging and verification guide](release.md). The official MCP TypeScript client smoke test exercises the release binary against two scratch sources, compares the stale-revision response with REST, and verifies recovery after deleting the indexes.
+
 - Expose Streamable HTTP with search, fact CRUD, and conflict CRUD. Validate against a real MCP client and confirm scope and revision checks match HTTP behavior. Add a stdio bridge only if client compatibility requires it.
 - Document daemon operation, source registration and grants, Git collaboration, deletion and backup semantics, and index recovery.
 - **Exit check:** A clean installation can run the packaged `tomt` binary, configure multiple sources, search globally, write through a scoped client, and recover its indexes using only the memory files and local configuration.

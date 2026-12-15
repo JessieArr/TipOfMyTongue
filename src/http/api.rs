@@ -40,7 +40,7 @@ pub(super) struct ApiError {
 }
 
 #[derive(Serialize)]
-struct ErrorBody {
+pub(super) struct ErrorBody {
     code: &'static str,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,24 +75,31 @@ impl ApiError {
     }
 }
 
+impl ApiError {
+    pub(super) fn into_body(self) -> ErrorBody {
+        ErrorBody {
+            code: self.code,
+            message: self.message,
+            committed: self.committed,
+        }
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         #[derive(Serialize)]
         struct Envelope {
             error: ErrorBody,
         }
+        let status = self.status;
         let mut response = (
-            self.status,
+            status,
             Json(Envelope {
-                error: ErrorBody {
-                    code: self.code,
-                    message: self.message,
-                    committed: self.committed,
-                },
+                error: self.into_body(),
             }),
         )
             .into_response();
-        if self.status == StatusCode::UNAUTHORIZED {
+        if status == StatusCode::UNAUTHORIZED {
             response
                 .headers_mut()
                 .insert(header::WWW_AUTHENTICATE, "Bearer".parse().unwrap());
@@ -173,16 +180,24 @@ fn kind(collection: &str) -> Result<ResourceKind, ApiError> {
 }
 
 fn id(value: &str) -> Result<Uuid, ApiError> {
-    value
-        .parse::<Uuid>()
-        .ok()
-        .filter(|id| !id.is_nil())
-        .ok_or_else(|| ApiError::invalid("path IDs must be non-nil UUIDs"))
+    non_nil(
+        value
+            .parse()
+            .map_err(|_| ApiError::invalid("IDs must be non-nil UUIDs"))?,
+    )
 }
 
-#[derive(Deserialize)]
+pub(super) fn non_nil(id: Uuid) -> Result<Uuid, ApiError> {
+    if id.is_nil() {
+        Err(ApiError::invalid("IDs must be non-nil UUIDs"))
+    } else {
+        Ok(id)
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct RetrieveRequest {
+pub(super) struct RetrieveRequest {
     prompt: String,
     #[serde(default)]
     filters: Filters,
@@ -199,7 +214,14 @@ async fn retrieve(
     Extension(client): Extension<Client>,
     payload: Result<Json<RetrieveRequest>, JsonRejection>,
 ) -> Result<Json<SearchResult>, ApiError> {
-    let request = body(payload)?;
+    Ok(Json(search(app, client, body(payload)?).await?))
+}
+
+pub(super) async fn search(
+    app: Arc<App>,
+    client: Client,
+    request: RetrieveRequest,
+) -> Result<SearchResult, ApiError> {
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 4096
         || request.prompt.contains('\0')
@@ -233,7 +255,6 @@ async fn retrieve(
                 request.fact_budget,
                 embedding.as_deref(),
             )
-            .map(Json)
             .map_err(|error| {
                 eprintln!("tomt: search failed: {error:#}");
                 ApiError::internal()
@@ -301,7 +322,7 @@ struct DeleteRequest {
     expected_heads: Option<Vec<Uuid>>,
 }
 
-fn require_heads(heads: Option<Vec<Uuid>>) -> Result<Vec<Uuid>, ApiError> {
+pub(super) fn require_heads(heads: Option<Vec<Uuid>>) -> Result<Vec<Uuid>, ApiError> {
     heads.filter(|heads| !heads.is_empty()).ok_or_else(|| {
         ApiError::new(
             StatusCode::PRECONDITION_REQUIRED,

@@ -23,6 +23,7 @@ pub struct Header {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(schemars::JsonSchema)]
 pub enum SourceType {
     Personal,
     Project,
@@ -80,6 +81,7 @@ impl Change {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(schemars::JsonSchema)]
 pub enum ResourceKind {
     Fact,
     Conflict,
@@ -87,6 +89,7 @@ pub enum ResourceKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(schemars::JsonSchema)]
 pub struct FactRef {
     pub source_id: Uuid,
     pub fact_id: Uuid,
@@ -94,6 +97,7 @@ pub struct FactRef {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[derive(schemars::JsonSchema)]
 pub enum ConflictStatus {
     Open,
     Resolved,
@@ -101,6 +105,7 @@ pub enum ConflictStatus {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[derive(schemars::JsonSchema)]
 pub enum Provenance {
     Person {
         name: String,

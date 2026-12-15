@@ -8,6 +8,7 @@ use crate::format::{Change, ConflictStatus, FactRef, Provenance, SourceType};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[derive(schemars::JsonSchema)]
 pub struct Filters {
     pub sources: Vec<Uuid>,
     pub types: Vec<SourceType>,

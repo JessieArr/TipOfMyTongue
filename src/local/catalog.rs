@@ -80,6 +80,7 @@ pub struct ResourceView {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[derive(schemars::JsonSchema)]
 pub struct CatalogFilters {
     pub include_deleted: bool,
     pub status: Option<ConflictStatus>,
@@ -89,6 +90,7 @@ pub struct CatalogFilters {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[derive(schemars::JsonSchema)]
 pub enum Snapshot {
     Fact {
         assertion: String,
@@ -106,7 +108,7 @@ pub enum Snapshot {
 }
 
 impl Snapshot {
-    fn kind(&self) -> ResourceKind {
+    pub(crate) fn kind(&self) -> ResourceKind {
         match self {
             Self::Fact { .. } => ResourceKind::Fact,
             Self::Conflict { .. } => ResourceKind::Conflict,

@@ -1,5 +1,6 @@
 //! Loopback-only HTTP transport and embedded operator UI.
 mod api;
+mod mcp;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,8 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore};
+
+const MAX_BODY_BYTES: usize = 64 * 1024;
 
 struct App {
     service: Mutex<Service>,
@@ -224,7 +227,11 @@ fn router(app: Arc<App>) -> Router {
             "/api/v1",
             api::routes().layer(middleware::from_fn_with_state(app.clone(), authenticate)),
         )
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .merge(
+            mcp::routes(app.clone())
+                .layer(middleware::from_fn_with_state(app.clone(), authenticate)),
+        )
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(middleware::from_fn_with_state(app.clone(), request_guard))
         .with_state(app)
 }
