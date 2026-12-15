@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
-use super::{Ready, Service, SourceMetadata, index};
+use super::{Ready, Service, SourceMetadata, index, semantic};
 use crate::format::{Change, ConflictStatus, FactRef, Provenance, SourceType};
 
 #[derive(Debug, Default, Deserialize)]
@@ -39,6 +39,14 @@ pub struct SearchResult {
     pub conflicts: Vec<IndexedConflict>,
     pub deferred: Vec<FactRef>,
     pub unavailable_sources: Vec<Uuid>,
+    pub ranking: Ranking,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Ranking {
+    Lexical,
+    Hybrid,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +112,23 @@ impl Service {
             self.config.clients.contains_key(client),
             "unknown local client"
         );
+        lexical_query(input)?;
+        let embedding = self.semantic.as_ref().and_then(|s| s.query(input));
+        self.search_with_embedding(client, input, filters, fact_budget, embedding.as_deref())
+    }
+
+    pub(crate) fn search_with_embedding(
+        &mut self,
+        client: &str,
+        input: &str,
+        filters: &Filters,
+        fact_budget: usize,
+        embedding: Option<&[u8]>,
+    ) -> Result<SearchResult> {
+        ensure!(
+            self.config.clients.contains_key(client),
+            "unknown local client"
+        );
         let query = lexical_query(input)?;
         self.reconcile();
         let grants = &self.config.clients[client];
@@ -127,19 +152,20 @@ impl Service {
             .filter(|id| !available.contains_key(id))
             .copied()
             .collect();
-        let mut candidates = Vec::new();
-        for (&source_id, ready) in &available {
-            if !filters.includes(ready) {
-                continue;
-            }
+        let selected: Vec<_> = available
+            .iter()
+            .filter(|(_, ready)| filters.includes(ready))
+            .collect();
+        let mut lexical = Vec::new();
+        for &(source_id, ready) in &selected {
             for (rank, candidate) in index::matches(&ready.index, &query)?
                 .into_iter()
                 .enumerate()
             {
-                candidates.push((
+                lexical.push((
                     rank,
                     FactRef {
-                        source_id,
+                        source_id: *source_id,
                         fact_id: candidate.id,
                     },
                     candidate.matching_heads,
@@ -148,16 +174,42 @@ impl Service {
         }
         // Raw BM25 scores cannot be compared across source databases. Interleave
         // source-local ranks; break equal-rank ties by source/resource ID.
-        candidates.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        lexical.sort_unstable_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        let vector_hits = embedding
+            .zip(self.semantic.as_ref())
+            .and_then(|(query, semantic)| {
+                let mut hits = Vec::new();
+                for &(source_id, ready) in &selected {
+                    // All selected readable sources must have current snapshots; otherwise
+                    // hybrid would favor the subset that happened to finish indexing first.
+                    hits.extend(
+                        semantic
+                            .matches(*source_id, ready.snapshot.as_ref()?, query)
+                            .ok()?,
+                    );
+                }
+                Some(hits)
+            });
+        let (candidates, ranking) = match vector_hits {
+            Some(hits) if !selected.is_empty() => (fuse(lexical, hits), Ranking::Hybrid),
+            _ => (
+                lexical
+                    .into_iter()
+                    .map(|(_, fact, heads)| (fact, heads))
+                    .collect(),
+                Ranking::Lexical,
+            ),
+        };
         let mut groups = Vec::new();
         let mut facts = BTreeMap::new();
         let mut conflicts = BTreeMap::new();
         let mut deferred = Vec::new();
-        for (_, matched, matching_heads) in candidates {
+        for (matched, matching_heads) in candidates {
             let mut group_facts = BTreeMap::new();
             let mut group_conflicts = Vec::new();
             if !facts.contains_key(&matched) {
-                let fact = load_fact(&available, &matched)?.context("FTS hit has no live head")?;
+                let fact =
+                    load_fact(&available, &matched)?.context("search hit has no live head")?;
                 group_facts.insert(matched.clone(), fact);
             }
             for (&owner, ready) in &available {
@@ -244,8 +296,47 @@ impl Service {
             conflicts: conflicts.into_values().collect(),
             deferred,
             unavailable_sources,
+            ranking,
         })
     }
+}
+
+type LexicalHit = (usize, FactRef, BTreeSet<Uuid>);
+
+fn fuse(
+    lexical: Vec<LexicalHit>,
+    mut vectors: Vec<semantic::Hit>,
+) -> Vec<(FactRef, BTreeSet<Uuid>)> {
+    // Fuse ranks, not raw BM25 or distance. Lexical gets twice the weight so
+    // exact identifiers remain useful even when their embeddings are noisy.
+    let mut ranked = BTreeMap::new();
+    let rank_weight = |rank| 1.0 / (20 + rank) as f64;
+    for (rank, fact, heads) in lexical {
+        ranked.insert(fact, (2.0 * rank_weight(rank), heads));
+    }
+    vectors.sort_unstable_by(|a, b| {
+        a.distance
+            .total_cmp(&b.distance)
+            .then_with(|| (&a.fact, a.revision).cmp(&(&b.fact, b.revision)))
+    });
+    let mut vector_ranks = BTreeMap::new();
+    for hit in vectors {
+        let next = vector_ranks.len();
+        if next >= semantic::MAX_HITS && !vector_ranks.contains_key(&hit.fact) {
+            continue;
+        }
+        let (score, heads) = ranked.entry(hit.fact.clone()).or_default();
+        vector_ranks.entry(hit.fact).or_insert_with(|| {
+            *score += rank_weight(next);
+        });
+        heads.insert(hit.revision);
+    }
+    let mut ranked: Vec<_> = ranked.into_iter().collect();
+    ranked.sort_unstable_by(|(a, (sa, _)), (b, (sb, _))| sb.total_cmp(sa).then_with(|| a.cmp(b)));
+    ranked
+        .into_iter()
+        .map(|(fact, (_, heads))| (fact, heads))
+        .collect()
 }
 
 fn lexical_query(input: &str) -> Result<String> {

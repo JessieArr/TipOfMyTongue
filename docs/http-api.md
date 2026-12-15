@@ -61,13 +61,13 @@ Invalid input may return `400` or `422`; oversized requests return `413`, and un
 }
 ```
 
-`prompt` is a lexical query of up to 4096 bytes; all terms must match. Valid filter keys are `types`, `sources` (UUIDs), and `projects` (exact project keys). Values within one key are alternatives, and different keys narrow together. The fact budget (default 20, range 0–100) counts unique active facts including related context. It is not a byte or token budget.
+`prompt` is a query of up to 4096 bytes. Its lexical terms must all match for an FTS hit. With [hybrid search](local-daemon.md#opt-into-hybrid-search) enabled, semantically similar facts can also match without sharing all the terms. Valid filter keys are `types`, `sources` (UUIDs), and `projects` (exact project keys). Values within one key are alternatives, and different keys narrow together. The fact budget (default 20, range 0–100) counts unique active facts including related context. It is not a byte or token budget.
 
-The response is `200` with these arrays, also present when empty:
+The response is `200` with `ranking` (`lexical` or `hybrid`) and these arrays, also present when empty:
 
 | Field | Meaning |
 | --- | --- |
-| `groups` | Ranked matches. Each entry has `matched: {source_id, fact_id}`, `matching_heads` (the revision IDs that matched), and references to associated readable open `conflicts`. |
+| `groups` | Ranked matches. Each entry has `matched: {source_id, fact_id}`, `matching_heads` (the revision IDs that matched lexically or semantically), and references to associated readable open `conflicts`. |
 | `facts` | Deduplicated matching **and** related facts. Each has a `fact` reference, all current live `versions` with provenance, and any `deletion_heads`. Don't present competing heads as settled. |
 | `conflicts` | Deduplicated conflict records keyed by `conflict: {source_id, conflict_id}`. `open_versions` contain reasons and readable member references, with an `available` flag. `competing_heads` reports divergence in the conflict record itself. |
 | `sources` | Public header metadata for included facts and conflict owners. |

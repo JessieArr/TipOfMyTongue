@@ -3,6 +3,9 @@ mod catalog;
 mod config;
 mod index;
 mod search;
+mod semantic;
+#[cfg(test)]
+mod semantic_tests;
 mod write;
 
 pub use catalog::*;
@@ -12,13 +15,15 @@ pub use write::WriteError;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
+pub(crate) use semantic::Semantic;
+use semantic::Snapshot as VectorSnapshot;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tempfile::NamedTempFile;
@@ -31,12 +36,14 @@ pub struct Service {
     installation_id: Uuid,
     sources: BTreeMap<Uuid, Mutex<Slot>>,
     observer: Option<fn(&SourceEvent)>,
+    semantic: Option<Arc<Semantic>>,
     _state_lock: File,
 }
 
 struct Slot {
     path: PathBuf,
     index_path: PathBuf,
+    embeddings: bool,
     ready: Option<Ready>,
     problem: Option<String>,
 }
@@ -45,6 +52,7 @@ struct Ready {
     bytes: String,
     header: Header,
     index: Connection,
+    snapshot: Option<Arc<VectorSnapshot>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -82,6 +90,7 @@ impl Service {
                     index_path: config
                         .state_dir
                         .join(format!("index-{}.sqlite3", registration.source_id)),
+                    embeddings: config.embeddings.is_some(),
                     ready: None,
                     problem: None,
                 }),
@@ -95,11 +104,13 @@ impl Service {
         lock.try_lock()
             .context("lock local state directory (is another tomt process using it?)")?;
         let installation_id = installation_id(&config.state_dir)?;
+        let semantic = config.embeddings.as_ref().map(Semantic::new).map(Arc::new);
         Ok(Self {
             config,
             installation_id,
             sources,
             observer: None,
+            semantic,
             _state_lock: lock,
         })
     }
@@ -110,6 +121,24 @@ impl Service {
 
     pub fn poll_interval(&self) -> Duration {
         Duration::from_millis(self.config.poll_ms)
+    }
+
+    pub(crate) fn semantic(&self) -> Option<Arc<Semantic>> {
+        self.semantic.clone()
+    }
+
+    pub(crate) fn semantic_snapshots(&mut self) -> Vec<Arc<VectorSnapshot>> {
+        self.sources
+            .values_mut()
+            .filter_map(|slot| {
+                slot.get_mut()
+                    .expect("source mutex poisoned")
+                    .ready
+                    .as_ref()?
+                    .snapshot
+                    .clone()
+            })
+            .collect()
     }
 
     /// Observe state transitions even when reconciliation runs inside a request.
@@ -207,10 +236,14 @@ impl Slot {
         self.ready = None; // Close old connection before replacing the database.
         let index = index::rebuild(&self.index_path, source)
             .with_context(|| format!("rebuild index {}", self.index_path.display()))?;
+        let snapshot = self
+            .embeddings
+            .then(|| Arc::new(VectorSnapshot::new(&self.index_path, &bytes, source)));
         self.ready = Some(Ready {
             bytes,
             header: source.header().clone(),
             index,
+            snapshot,
         });
         Ok(())
     }

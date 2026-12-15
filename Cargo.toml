@@ -10,10 +10,13 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "std"
 rusqlite = { version = "0.38", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+sqlite-vec = "=0.1.9"
 subtle = "2"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+ureq = { version = "3", default-features = false, features = ["json"] }
 uuid = { version = "1", features = ["serde", "v4"] }
 
 [dev-dependencies]

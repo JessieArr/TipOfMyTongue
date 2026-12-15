@@ -173,7 +173,8 @@ submit($("search"), async () => {
   });
   if (ticket !== searchRequest) return;
   const output = $("results");
-  output.replaceChildren(node("p", `${result.groups.length} matches · ${result.deferred.length} deferred`));
+  const ranking = result.ranking === "hybrid" ? "Hybrid" : "Lexical";
+  output.replaceChildren(node("p", `${ranking} search · ${result.groups.length} matches · ${result.deferred.length} deferred`));
   if (result.unavailable_sources.length) output.append(warning(`Unavailable: ${result.unavailable_sources.map(sourceName).join(", ")}`));
   if (result.deferred.length) output.append(warning("Some complete groups did not fit the fact budget. Increase the budget or narrow the search."));
   const facts = new Map(result.facts.map((record) => [refKey(record.fact), record]));

@@ -209,13 +209,29 @@ async fn retrieve(
             "prompt must contain 1–4096 bytes of text and fact_budget must be 0–100",
         ));
     }
+    let embedding = if let (Some(semantic), Ok(permit)) = (
+        app.semantic.clone(),
+        app.query_slot.clone().try_acquire_owned(),
+    ) {
+        let prompt = request.prompt.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            semantic.query(&prompt)
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     run(app, move |service| {
         service
-            .search(
+            .search_with_embedding(
                 &client.0,
                 &request.prompt,
                 &request.filters,
                 request.fact_budget,
+                embedding.as_deref(),
             )
             .map(Json)
             .map_err(|error| {

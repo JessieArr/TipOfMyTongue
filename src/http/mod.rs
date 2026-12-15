@@ -17,13 +17,18 @@ use axum::{
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use subtle::ConstantTimeEq;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore};
 
 struct App {
     service: Mutex<Service>,
+    semantic: Option<Arc<crate::local::Semantic>>,
+    query_slot: Arc<Semaphore>,
     authority: String,
     origin: String,
     access: Access,
@@ -77,6 +82,11 @@ pub async fn serve(mut config: Config) -> Result<()> {
     service.observe_sources(log_source_event);
     service.reconcile();
     let app = app(service, addr, access);
+    let stopping = Arc::new(AtomicBool::new(false));
+    let vector_worker = app
+        .semantic
+        .as_ref()
+        .map(|_| tokio::spawn(embedding_worker(app.clone(), interval, stopping.clone())));
     let mut timer = tokio::time::interval(interval);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let scanner = tokio::spawn({
@@ -101,7 +111,53 @@ pub async fn serve(mut config: Config) -> Result<()> {
         .with_graceful_shutdown(shutdown())
         .await;
     scanner.abort();
+    stopping.store(true, Ordering::Relaxed);
+    if let Some(worker) = vector_worker {
+        worker.abort();
+    }
     result.context("serve local HTTP")
+}
+
+async fn embedding_worker(app: Arc<App>, interval: std::time::Duration, stopping: Arc<AtomicBool>) {
+    let mut timer = tokio::time::interval(interval);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut failed = false;
+    loop {
+        timer.tick().await;
+        let Ok(errors) = refresh_embeddings(app.clone(), stopping.clone()).await else {
+            break;
+        };
+        if errors && !failed {
+            eprintln!(
+                "tomt: semantic indexing failed; retrying (lexical search remains available)"
+            );
+        } else if failed && !errors {
+            eprintln!("tomt: semantic indexing recovered");
+        }
+        failed = errors;
+    }
+}
+
+async fn refresh_embeddings(app: Arc<App>, stopping: Arc<AtomicBool>) -> Result<bool, ApiError> {
+    let Some(semantic) = app.semantic.clone() else {
+        return Ok(false);
+    };
+    let snapshots = run(app.clone(), |service| Ok(service.semantic_snapshots())).await?;
+    tokio::task::spawn_blocking(move || {
+        // Keep the state directory lock until the publisher exits, even if
+        // the async worker is aborted during shutdown.
+        let _keep_lock = app;
+        let mut errors = false;
+        for snapshot in snapshots {
+            if stopping.load(Ordering::Relaxed) {
+                break;
+            }
+            errors |= semantic.update(&snapshot, &stopping).is_err();
+        }
+        errors
+    })
+    .await
+    .map_err(|_| ApiError::internal())
 }
 
 async fn shutdown() {
@@ -131,6 +187,8 @@ fn app(service: Service, addr: SocketAddr, access: Access) -> Arc<App> {
         _ => addr.to_string(),
     };
     Arc::new(App {
+        semantic: service.semantic(),
+        query_slot: Arc::new(Semaphore::new(1)),
         service: Mutex::new(service),
         origin: format!("http://{authority}"),
         authority,

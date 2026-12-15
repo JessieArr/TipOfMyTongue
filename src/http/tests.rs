@@ -119,6 +119,95 @@ impl World {
 }
 
 #[tokio::test]
+async fn retrieval_falls_back_while_ollama_indexes_and_when_it_fails() {
+    let indexing = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let down = Arc::new(AtomicBool::new(false));
+    let upstream = Router::new().route(
+        "/api/embed",
+        axum::routing::post({
+            let (indexing, release, down) = (indexing.clone(), release.clone(), down.clone());
+            move |axum::Json(request): axum::Json<Value>| {
+                let (indexing, release, down) = (indexing.clone(), release.clone(), down.clone());
+                async move {
+                    assert_eq!(request["model"], "fixture");
+                    if down.load(Ordering::Relaxed) {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                    }
+                    let inputs = request["input"].as_array().unwrap();
+                    if inputs.len() > 1 {
+                        indexing.notify_one();
+                        release.notified().await;
+                    }
+                    let vectors: Vec<_> = inputs
+                        .iter()
+                        .map(|input| {
+                            let text = input.as_str().unwrap();
+                            if text.contains("8080") || text == "Which socket should I bind?" {
+                                [1.0, 0.0]
+                            } else {
+                                [0.0, 1.0]
+                            }
+                        })
+                        .collect();
+                    axum::Json(json!({"embeddings": vectors})).into_response()
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = include_str!("../../tests/fixtures/project.jsonl");
+    let source_id = Source::parse(bytes).unwrap().header().source_id;
+    fs::write(dir.path().join("source.jsonl"), bytes).unwrap();
+    let config = dir.path().join("config.json");
+    fs::write(&config, json!({
+        "state_dir": "state",
+        "sources": [{"source_id": source_id, "path": "source.jsonl"}],
+        "clients": {"all": {"read": [source_id]}},
+        "embeddings": {"address": address, "model": "fixture", "model_version": "v1", "dimensions": 2}
+    }).to_string()).unwrap();
+    let mut service = Service::open(Config::load(&config).unwrap()).unwrap();
+    service.reconcile();
+    let app = app(
+        service,
+        AUTHORITY.parse().unwrap(),
+        Access::Local("all".into()),
+    );
+    let world = World {
+        dir,
+        router: router(app.clone()),
+    };
+    let worker = tokio::spawn(refresh_embeddings(app, Arc::new(AtomicBool::new(false))));
+    let find = |prompt| {
+        world.send(
+            Method::POST,
+            "/api/v1/retrieve",
+            ALL,
+            json!({"prompt":prompt}),
+        )
+    };
+    let deadline = std::time::Duration::from_secs(5);
+    tokio::time::timeout(deadline, indexing.notified())
+        .await
+        .unwrap();
+    let (status, fallback) = tokio::time::timeout(deadline, find("8080")).await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fallback["ranking"], "lexical");
+    assert_eq!(fallback["groups"].as_array().unwrap().len(), 1);
+    release.notify_one();
+    assert!(matches!(worker.await.unwrap(), Ok(false)));
+    let (_, hybrid) = find("Which socket should I bind?").await;
+    assert_eq!(hybrid["ranking"], "hybrid");
+    assert_eq!(hybrid["groups"], fallback["groups"]);
+    down.store(true, Ordering::Relaxed);
+    assert_eq!(find("8080").await.1, fallback);
+    upstream.abort();
+}
+
+#[tokio::test]
 async fn cross_source_crud_retrieval_review_and_redacted_history() {
     let world = World::new();
     let first = world

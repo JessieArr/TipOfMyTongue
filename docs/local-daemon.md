@@ -1,4 +1,4 @@
-# Local daemon and lexical index
+# Local daemon and search
 
 `tomt serve` is a foreground daemon that reconciles registered JSONL files into one bundled SQLite/FTS5 index per source. It serves a [local HTTP API and browser UI](http-api.md) over loopback. Authentication is optional; keep this service off the network.
 
@@ -78,9 +78,31 @@ cargo run --locked -- serve /path/to/config.json
 
 Each enabled HTTP client needs a distinct random token. Keep the token out of Git and URLs. Use a read-only profile for retrieval clients that should not edit memories. Configs that already specify any `token_env` continue to require bearer auth even without an `auth` setting; `"auth": "none"` is rejected while those settings remain. Bearer auth does not enable off-host access.
 
+## Opt into hybrid search
+
+The default is lexical-only and runs without a provider. To opt in, run Ollama on the same machine, install a **local** embedding model (for example, `ollama pull embeddinggemma`), and add this top-level config entry:
+
+```json
+"embeddings": {
+  "address": "127.0.0.1:11434",
+  "model": "embeddinggemma",
+  "model_version": "embeddinggemma-v1",
+  "dimensions": 768,
+  "min_similarity": 0.45
+}
+```
+
+Set `dimensions` to the model's output size. Set `model_version` to a stable identifier for the installed model weights, ideally the model digest, and **change it whenever the weights behind the tag change**. `min_similarity` is an optional cosine similarity threshold (0–1, default 0.45); tune it against your own queries. The daemon connects only to a literal loopback address, without redirects or a proxy. Only point it at a provider that runs the model locally; don't use an Ollama cloud model or a local forwarding proxy for private memory.
+
+Enabling this setting sends query text and the current assertions and tags of **all registered sources**, including sources restricted by client grants, to the configured local provider for indexing. Each fact's embedding input is capped at 4096 bytes. Tomt does not send provenance, conflict records, or revision history to the provider. SQLite and sqlite-vec are bundled; no system SQLite or extension file is required.
+
+The daemon builds vector snapshots in the background. It uses hybrid ranking only when all selected, readable, available sources have current snapshots and the query embedding succeeds. Otherwise it returns lexical results. Slow embedding requests do not hold the daemon's service lock. `ranking` in the response identifies the path used. Offline `search` can use current snapshots made by `serve`; offline `reindex` rebuilds the file projection, not the vector cache.
+
+`index-*.vectors.sqlite3` files in the state directory are disposable. A cache never contributes hits for an invalid or changed source until it matches the current validated file and model. Old cache files can remain on disk after edits, failed builds, unregistering a source, or disabling embeddings. Stop the daemon and delete the corresponding vector file to purge cached vectors or force a full semantic rebuild; restarting `serve` with embeddings enabled rebuilds what it needs.
+
 ## Search and mutations
 
-FTS5 searches active fact assertions and tags. Search terms are literal: whitespace-separated terms must all match, and punctuation inside a term is tokenized by SQLite, not treated as FTS syntax. Source-local hits are ranked by BM25, then results are interleaved by local rank with stable UUID tie-breaks. A match returns all its live heads and any competing deletion heads; a sole tombstone is not a hit.
+FTS5 searches active fact assertions and tags. Search terms are literal: whitespace-separated terms must all match, and punctuation inside a term is tokenized by SQLite, not treated as FTS syntax. Source-local hits are ranked by BM25, then results are interleaved by local rank with stable UUID tie-breaks. Hybrid search adds up to 100 vector-ranked facts from a global exact scan of the selected sources. Weighted reciprocal rank fusion gives lexical matches twice the weight of vector matches. A match returns all its live heads and any competing deletion heads; a sole tombstone is not a hit.
 
 Use optional JSON filters `sources` (UUIDs), `types`, and `projects`. Values within a filter are alternatives; different filters narrow together. Filters select initial hits only. Directly associated readable open conflicts and their readable active member facts can appear outside the filters. The service does not expand a second conflict just because one of its members was related to a hit. Unreadable member references and conflicts are omitted. Member references in readable sources can be marked unavailable. Free text such as conflict reasons is data in the owning source; do not copy restricted details into a more broadly readable source.
 

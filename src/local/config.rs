@@ -1,4 +1,4 @@
-use super::{create_state_dir, read_source, sync_parent};
+use super::{create_state_dir, read_source, semantic::EmbeddingConfig, sync_parent};
 use crate::format::{Header, Record, Source, SourceType, VERSION};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -32,6 +32,7 @@ pub struct Config {
     pub(super) poll_ms: u64,
     #[serde(default = "default_listen")]
     pub(crate) listen: SocketAddr,
+    pub(super) embeddings: Option<EmbeddingConfig>,
     auth: Option<AuthMode>,
     anonymous_client: Option<String>,
 }
@@ -121,6 +122,7 @@ impl Config {
             clients: [(LOCAL_BROWSER.to_owned(), grants)].into(),
             poll_ms: default_poll_ms(),
             listen: default_listen(),
+            embeddings: None,
             auth: None,
             anonymous_client: None,
         })
@@ -190,6 +192,9 @@ impl Config {
         );
         ensure!(!config.state_dir.as_os_str().is_empty(), "empty state_dir");
         config.state_dir = base.join(&config.state_dir);
+        if let Some(embeddings) = &config.embeddings {
+            embeddings.validate()?;
+        }
         let mut ids = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for source in &mut config.sources {

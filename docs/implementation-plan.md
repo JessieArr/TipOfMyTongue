@@ -31,6 +31,8 @@ See the [HTTP and retrieval contract](http-api.md), including the minimal Pi ext
 
 ## 4. Add semantic and hybrid search
 
+See the [hybrid search setup and recovery guide](local-daemon.md#opt-into-hybrid-search). The deterministic ranking fixture tests an exact identifier whose best vector hit is a distractor, plus a paraphrase with relevant facts in two sources. The HTTP test uses a loopback Ollama-compatible stub to exercise fallback during indexing and provider failure. To check a real model, compare `8080` and `Which socket should the service bind to?` with and without embeddings using the two sources in the daemon guide. Inspect `ranking` and the ordered `groups` (not the deduplicated `facts` array, which also contains conflict counterparts). Tune the similarity threshold on representative memories.
+
 - Verify static vector-extension packaging, implement an embedding provider interface, and track model versions and content revisions. Keep remote providers opt-in.
 - Evaluate hybrid ranking on queries that include exact identifiers, natural-language paraphrases, and relevant facts distributed across multiple sources.
 - **Exit check:** The standalone daemon runs without a system SQLite or external extension. Lexical search still works without an embedding provider and during provider failures or reindexing.
