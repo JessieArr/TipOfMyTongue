@@ -1,0 +1,5 @@
+{"record":"source","version":1,"source_id":"00000004-0000-4000-8000-000000000000","source_type":"generic","identifier":"reference"}
+{"record":"installation","installation_id":"00000010-0000-4000-8000-000000000000"}
+{"record":"revision","resource_id":"00000108-0000-4000-8000-000000000000","revision_id":"00000208-0000-4000-8000-000000000000","parents":[],"created_at":"2026-01-01T00:00:00Z","revised_at":"2026-01-01T00:00:00Z","change":{"kind":"fact","assertion":"The lab closes at six.","provenance":[{"kind":"person","name":"Casey"}]}}
+{"record":"installation","installation_id":"00000070-0000-4000-8000-000000000000"}
+{"record":"revision","resource_id":"00000108-0000-4000-8000-000000000000","revision_id":"00000209-0000-4000-8000-000000000000","parents":["00000208-0000-4000-8000-000000000000"],"created_at":"2026-01-01T00:00:00Z","revised_at":"2026-01-02T00:00:00Z","change":{"kind":"tombstone","resource_kind":"fact"}}

@@ -4,6 +4,8 @@ This plan implements the [architecture](architecture.md) in reviewable milestone
 
 ## 1. Specify and test the file format
 
+See the [v1 specification and Git recovery procedure](source-format.md). Run `cargo test --locked` to exercise file validation and the two-clone collaboration cases.
+
 - Define a versioned JSONL schema and fixtures for the four source types, installation sections, fact and conflict snapshots, revision ancestry, and tombstones. Document schema compatibility, validation failures, and how to recover an invalid file.
 - Bootstrap the Rust application and commit `Cargo.lock`. Keep source parsing, validation, and revision semantics independent of HTTP and SQLite.
 - Test two Git clones adding to established sections, inserting two new sections into the same gap, editing the same fact, and racing an edit against a deletion. Include a cross-source conflict record and a conflict revision written by another installation.

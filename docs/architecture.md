@@ -19,6 +19,8 @@ Bind to loopback by default. Protect browser mutations from cross-origin request
 
 ## Source file and Git workflow
 
+See the [v1 format specification](source-format.md) for the record schema, validation rules, and Git recovery procedure.
+
 Each JSONL line is a typed record. The file starts with a source header, followed by installation sections sorted by full installation UUID. A section marker identifies its installation; all of that installation's resource revisions in this source follow the marker. Use deterministic formatting and do not reorder an existing section's records. Each daemon installation generates a UUID and keeps it in local state, not in a Git-tracked directory or configuration template.
 
 Create, update, and delete operations append an immutable revision to the writer's section, even for resources originally created on another installation. Since a section can be in the middle of the file, serialize local writes and atomically replace the source file, preserving unrelated lines. Check for external changes before committing a write and surface a retry when detected. The daemon does not coordinate Git operations: do not run a checkout or merge against the same file while it is being written. The daemon never commits, pulls, or pushes on the user's behalf.
