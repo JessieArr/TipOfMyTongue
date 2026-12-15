@@ -2,7 +2,7 @@
 
 ## Installation
 
-On Linux or macOS, unpack the archive for your platform and install `tomt` somewhere on your `PATH` (for example, `~/.local/bin`). The archive is built for a specific OS, architecture, and system runtime. The daemon does not need Rust, Node, system SQLite, or an external SQLite extension at runtime. Optional hybrid search can run [in-process](local-daemon.md#opt-into-hybrid-search); Ollama is not required.
+Unzip the archive for your platform and put `tomt` (`tomt.exe` on Windows) somewhere on your `PATH` (for example, `~/.local/bin` on Linux or macOS). The archive is built for a specific OS, architecture, and system runtime. The daemon does not need Rust, Node, system SQLite, or an external SQLite extension at runtime. Optional hybrid search can run [in-process](local-daemon.md#opt-into-hybrid-search); Ollama is not required.
 
 From a source checkout, install with a current Rust toolchain and a C compiler for bundled SQLite:
 
@@ -19,16 +19,22 @@ cargo install --path . --locked
 - Delete removes an item from normal retrieval by appending a tombstone. It does not erase text from authoritative history, Git history, clones, backups, or old indexes. Do not use a tombstone as a privacy purge. There is no hard-delete tool; plan any history rewrite and removal of copies with the repository and backup operators.
 - Do not back up derived indexes as authoritative data. To rebuild, stop the daemon, restore the valid source files and config, remove the affected `index-*.sqlite3` files from the state directory if necessary, and start `tomt serve` again. Lexical indexes rebuild at startup. [Vector caches](local-daemon.md#cache-and-recover-embeddings) live next to the sources by default and rebuild in the background when a provider is available. `tomt reindex /path/to/config.json` is an offline check and rebuild of the lexical indexes. If a source is still unavailable, fix the file or registry rather than editing SQLite. Keep the installation identity separate from the derived files.
 
-## Verify the release
+## Build release ZIPs
 
-From the repository on Linux or macOS:
+Run `sh scripts/package-release.sh` to package the host, or pass multiple Rust target triples. For example, on x86-64 Linux with a MinGW-w64 x86-64 C compiler and linker installed:
 
 ```sh
-cargo test --release --locked
-sh scripts/package-release.sh
+rustup target add x86_64-pc-windows-gnu
+sh scripts/package-release.sh x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 ```
 
-The script writes a host-specific `tomt-<version>-<target>.tar.gz` under `target/dist/`, containing the release executable, license, and documentation. On Linux, `ldd` on the executable should not report dependencies on SQLite or sqlite-vec. The archive build does not publish anything.
+Each target needs the Rust standard library and a compatible C compiler and linker (for bundled SQLite and other native dependencies). Install `zip` on the build host. For macOS, use `aarch64-apple-darwin` (Apple Silicon) or `x86_64-apple-darwin` (Intel) on a Mac with Xcode Command Line Tools, or use a configured cross-toolchain with an Apple SDK. Installing the Rust target alone does not set up macOS cross-compilation on Linux. The script does not sign or notarize the builds.
+
+The script writes one `tomt-<version>-<target>.zip` per successful build to `dist/`, with the executable, license, documentation, examples, and test fixtures. Linux ZIP filenames omit the `unknown` vendor field (for example, `tomt-0.1.0-x86_64-linux-gnu.zip`). It does not publish anything.
+
+## Verify the release
+
+Run `cargo test --release --locked` on the host. On Linux, `ldd` on the release executable should not report dependencies on SQLite or sqlite-vec.
 
 Extract the archive and point the MCP smoke test at the extracted binary (Node.js 20+ and npm are needed for this test, not for `tomt`):
 

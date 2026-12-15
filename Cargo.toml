@@ -5,7 +5,7 @@ edition = "2024"
 description = "Local memory daemon with Git-friendly JSONL, browser UI, and MCP"
 readme = "README.md"
 license-file = "LICENSE.md"
-exclude = ["/.tomt/", "/memory.jsonl", "**/*.tomt-vectors.sqlite3", "/tests/mcp-client/node_modules/"]
+exclude = ["/dist/", "/.tomt/", "/memory.jsonl", "**/*.tomt-vectors.sqlite3", "/tests/mcp-client/node_modules/"]
 
 [dependencies]
 anyhow = "1"
