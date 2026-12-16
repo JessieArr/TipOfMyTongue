@@ -21,7 +21,9 @@ cargo install --path . --locked
 
 ## Build release ZIPs
 
-Run `sh scripts/package-release.sh` to package the host, or pass multiple Rust target triples. For example, on x86-64 Linux with a MinGW-w64 x86-64 C compiler and linker installed:
+Run `sh scripts/package-release.sh` to build the host first, then try every Linux, macOS, and Windows target whose Rust standard library is installed for the active toolchain. The script does not install cross-toolchains. If an automatic cross-build fails, the script reports it and continues; a host build failure stops the script.
+
+To build only specific targets, pass their Rust target triples. Explicit builds stop at the first failure. For example, on x86-64 Linux with a MinGW-w64 x86-64 C compiler and linker installed:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu
@@ -30,7 +32,7 @@ sh scripts/package-release.sh x86_64-unknown-linux-gnu x86_64-pc-windows-gnu
 
 Each target needs the Rust standard library and a compatible C compiler and linker (for bundled SQLite and other native dependencies). Install `zip` on the build host. For macOS, use `aarch64-apple-darwin` (Apple Silicon) or `x86_64-apple-darwin` (Intel) on a Mac with Xcode Command Line Tools, or use a configured cross-toolchain with an Apple SDK. Installing the Rust target alone does not set up macOS cross-compilation on Linux. The script does not sign or notarize the builds.
 
-The script writes one `tomt-<version>-<target>.zip` per successful build to `dist/`, with the executable, license, documentation, examples, and test fixtures. Linux ZIP filenames omit the `unknown` vendor field (for example, `tomt-0.1.0-x86_64-linux-gnu.zip`). It does not publish anything.
+The script writes one `tomt-<version>-<target>.zip` per successful build to `dist/`, with the executable, license, documentation, examples, and test fixtures. It leaves existing archives in place for targets that fail or were not attempted. Linux ZIP filenames omit the `unknown` vendor field (for example, `tomt-0.1.0-x86_64-linux-gnu.zip`). It does not publish anything.
 
 ## Verify the release
 
