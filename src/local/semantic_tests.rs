@@ -9,7 +9,6 @@ use std::{
     },
     time::Duration,
 };
-use uuid::Uuid;
 
 const PROJECT: &str = "00000002-0000-4000-8000-000000000000";
 const MULTI: &str = "00000003-0000-4000-8000-000000000000";
@@ -128,7 +127,7 @@ fn hybrid_rankings_and_cache_lifecycle() {
     );
     assert_eq!(
         paraphrase.groups[0].matching_heads,
-        [Uuid::parse_str("00000203-0000-4000-8000-000000000000").unwrap()].into()
+        exact.groups[0].matching_heads
     );
     let filters = Filters {
         sources: vec![MULTI.parse().unwrap()],
@@ -154,8 +153,8 @@ fn hybrid_rankings_and_cache_lifecycle() {
     assert_eq!(fallback.groups.len(), 1);
     model.down.store(false, Ordering::Relaxed);
 
-    // Manual corrections to source text with the same revision ID must not
-    // reuse its old vector. Unchanged heads should not need to be embedded again.
+    // Manual corrections must not reuse the old vector. Unchanged facts
+    // should not need to be embedded again.
     fs::write(&project, original.replace("port 8080.", "port 7070.")).unwrap();
     assert_eq!(search(&mut service, "7070").ranking, Ranking::Lexical);
     model.seen.lock().unwrap().clear();

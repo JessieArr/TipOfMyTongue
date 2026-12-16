@@ -1,8 +1,8 @@
 //! Permission-checked resource snapshots, history and optimistic mutations.
 use super::{Service, config::Grants, write::WriteError};
 use crate::format::{
-    AuthoredRevision, Change, ConflictStatus, FactRef, Header, Provenance, ResourceKind, Revision,
-    Source, SourceType,
+    AuthoredRevision, Change, ConflictStatus, Fact, FactRef, Header, Provenance, ResourceKind,
+    Revision, Source, SourceType,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -97,7 +97,6 @@ pub enum Snapshot {
         #[serde(default)]
         tags: Vec<String>,
         provenance: Vec<Provenance>,
-        recorded_by: Option<String>,
     },
     Conflict {
         members: Option<Vec<FactRef>>,
@@ -125,12 +124,10 @@ impl Snapshot {
                 assertion,
                 tags,
                 provenance,
-                recorded_by,
             } => Change::Fact {
                 assertion,
                 tags,
                 provenance,
-                recorded_by,
             },
             Self::Conflict {
                 members,
@@ -213,11 +210,17 @@ pub enum CatalogError {
     Unavailable,
     #[error("{0}")]
     Invalid(&'static str),
+    #[error("tag {0:?} already exists in this source")]
+    TagExists(String),
+    #[error("tag {0:?} is in use; remove it from facts before deleting it")]
+    TagInUse(String),
+    #[error("tag change committed, but post-write work failed: {0:#}")]
+    TagCommitted(anyhow::Error),
     #[error("{0}")]
     State(#[from] crate::format::FormatError),
     #[error(transparent)]
     Write(#[from] WriteError),
-    #[error("revision committed, but post-write work failed: {1:#}")]
+    #[error("resource change committed, but post-write work failed: {1:#}")]
     Committed(Receipt, anyhow::Error),
 }
 
@@ -255,7 +258,7 @@ impl Service {
             .collect())
     }
 
-    fn read_catalog(
+    pub(super) fn read_catalog(
         &mut self,
         client: &str,
         source: Uuid,
@@ -307,16 +310,17 @@ impl Service {
             .map(|row| Version::visible(row, grants))
             .collect();
         heads.sort_unstable_by_key(|row| row.revision_id);
-        let history = rows
-            .into_iter()
-            .map(|row| Version::visible(row, grants))
-            .collect();
+        let history = (kind != ResourceKind::Fact).then(|| {
+            rows.into_iter()
+                .map(|row| Version::visible(row, grants))
+                .collect()
+        });
         Ok(ResourceView {
             source_id,
             resource_id: resource,
             kind,
             heads,
-            history: Some(history),
+            history,
         })
     }
 
@@ -466,19 +470,21 @@ impl Service {
                 resource_kind: kind,
             },
         };
-        let revision_id = Uuid::new_v4();
-        let receipt = Receipt {
-            source_id,
+        let mut revision = Revision {
             resource_id,
-            revision_id,
-        };
-        let revision = Revision {
-            resource_id,
-            revision_id,
+            revision_id: Uuid::new_v4(),
             parents,
             created_at,
             revised_at: now,
             change,
+        };
+        if matches!(&revision.change, Change::Fact { .. }) {
+            revision.revision_id = Fact::from_revision(revision.clone()).token()?;
+        }
+        let receipt = Receipt {
+            source_id,
+            resource_id,
+            revision_id: revision.revision_id,
         };
         match self.write_revision(client, source_id, revision) {
             Ok(()) => Ok(receipt),

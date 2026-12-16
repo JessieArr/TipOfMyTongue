@@ -6,9 +6,9 @@ This plan implements the [architecture](architecture.md) in reviewable milestone
 
 See the [v1 specification and Git recovery procedure](source-format.md). Run `cargo test --locked` to exercise file validation and the two-clone collaboration cases.
 
-- Define a versioned JSONL schema and fixtures for the four source types, installation sections, fact and conflict snapshots, revision ancestry, and tombstones. Document schema compatibility, validation failures, and how to recover an invalid file.
+- Define a versioned JSONL schema and fixtures for the four source types, flat facts, registered tags, and installation sections with conflict revision ancestry and tombstones. Document schema compatibility, validation failures, and how to recover an invalid file.
 - Bootstrap the Rust application and commit `Cargo.lock`. Keep source parsing, validation, and revision semantics independent of HTTP and SQLite.
-- Test two Git clones adding to established sections, inserting two new sections into the same gap, editing the same fact, and racing an edit against a deletion. Include a cross-source conflict record and a conflict revision written by another installation.
+- Test two Git clones making independent and overlapping fact edits and joining competing revisions of a cross-source conflict.
 - **Exit check:** Established sections preserve independent additions in representative tests; overlapping edits have a documented, lossless resolution procedure. A textual merge that preserves two heads is not mistaken for agreement. If routine writes still produce unacceptable merge friction, evaluate a record-aware merge tool before continuing.
 
 ## 2. Build the local daemon and lexical index
@@ -24,9 +24,9 @@ See the [local daemon setup and recovery guide](local-daemon.md). Step 2 introdu
 
 See the [HTTP and retrieval contract](http-api.md), including the minimal Pi extension and its live-daemon smoke test.
 
-- Add fact and conflict CRUD with revision preconditions. Implement retrieval with structured match and conflict context. Define responses for stale revisions, unavailable sources, and deferred conflict groups.
+- Add fact and conflict CRUD with write preconditions, plus tag management. Implement retrieval with structured match and conflict context. Define responses for stale revisions, unavailable sources, and deferred conflict groups.
 - Build search filters, fact editing, provenance and history views, and a conflict review queue that supports resolution and deletion. Test browser mutation protections.
-- Document the retrieval contract and validate it with a minimal Pi integration. Reserve source configuration and permission decisions for the operator, not the model.
+- Document the retrieval contract and validate it with a live HTTP smoke test. Reserve source configuration and permission decisions for the operator, not the model.
 - **Exit check:** A user can create facts in two sources, file and resolve a cross-source conflict, and see the same state through the browser and API. Narrow filters do not suppress readable conflict counterparts, and no response discloses restricted records.
 
 ## 4. Add semantic and hybrid search
@@ -41,6 +41,6 @@ See the [hybrid search setup and recovery guide](local-daemon.md#opt-into-hybrid
 
 See the [MCP tool contract](mcp.md) and [release packaging and verification guide](release.md). The official MCP TypeScript client smoke test exercises the release binary against two scratch sources, compares the stale-revision response with REST, and verifies recovery after deleting the indexes.
 
-- Expose Streamable HTTP with search, fact CRUD, and conflict CRUD. Validate against a real MCP client and confirm scope and revision checks match HTTP behavior. Add a stdio bridge only if client compatibility requires it.
+- Expose Streamable HTTP with search and CRUD for facts, conflicts, and tags. Validate against a real MCP client and confirm scope and revision checks match HTTP behavior. Add a stdio bridge only if client compatibility requires it.
 - Document daemon operation, source registration and grants, Git collaboration, deletion and backup semantics, and index recovery.
 - **Exit check:** A clean installation can run the packaged `tomt` binary, configure multiple sources, search globally, write through a scoped client, and recover its indexes using only the memory files and local configuration.

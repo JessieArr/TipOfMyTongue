@@ -4,7 +4,7 @@
 
 ## Sources and access
 
-A source is one JSONL file, one stable source UUID, and one derived SQLite database. A local configuration registers source file paths explicitly. Report duplicate registrations of the same source UUID rather than combining two checkouts. A source header declares the format version, UUID, type, and human-facing identifier.
+A source is one JSONL file, one stable source UUID, and one derived SQLite database. The default workspace takes its identity from `memory.jsonl` in the working directory. A `tomt.json` there, or an explicitly supplied config, can list other source paths and grants. Report duplicate registrations of the same source UUID rather than combining two checkouts. A source header declares the format version, UUID, type, and human-facing identifier.
 
 | Type | Identifier | Contents |
 | --- | --- | --- |
@@ -19,22 +19,16 @@ Bind to loopback and protect browser mutations from cross-origin requests. Defau
 
 ## Source file and Git workflow
 
-See the [v1 format specification](source-format.md) for the record schema, validation rules, and Git recovery procedure.
+See the [source format specification](source-format.md) for the record schema and validation rules. Source files store one line per current fact, followed by optional tag and conflict sections. Fact updates replace a line; deletes remove it. Git is the fact history. Conflict revisions append within the writing installation's section, sorted by installation UUID. Each daemon installation keeps its UUID in local state, outside Git.
 
-Each JSONL line is a typed record. The file starts with a source header, followed by installation sections sorted by full installation UUID. A section marker identifies its installation; all of that installation's resource revisions in this source follow the marker. Use deterministic formatting and do not reorder an existing section's records. Each daemon installation generates a UUID and keeps it in local state, not in a Git-tracked directory or configuration template.
-
-Create, update, and delete operations append an immutable revision to the writer's section, even for resources originally created on another installation. Since a section can be in the middle of the file, serialize local writes and atomically replace the source file, preserving unrelated lines. Check for external changes before committing a write and surface a retry when detected. The daemon does not coordinate Git operations: do not run a checkout or merge against the same file while it is being written. The daemon never commits, pulls, or pushes on the user's behalf.
-
-Different sections tend to produce separate Git hunks, but this is not a merge guarantee. Two new sections can land in the same gap, and adjacent edits can still overlap. Start with stock Git and measure these cases before deciding whether to add a record-aware merge tool. Never index Git conflict markers as valid source data.
+Writes are serialized locally and atomically replace the file after checking for external changes. The daemon does not coordinate Git operations: do not check out or merge the file while it is being written. It never commits, pulls, or pushes on the user's behalf. Never index Git conflict markers as valid source data.
 
 ## Resource model
 
-A resource revision carries its type, stable resource UUID, revision UUID, parent revision IDs, original creation timestamp, and revision timestamp (UTC). Revision ancestry, not timestamps or file position, determines the current head or heads. Revisions contain full snapshots, except deletion revisions, which are tombstones. A mutation against a stale expected revision fails rather than overwriting newer work. Tombstones remove resources from normal retrieval, not from JSONL or Git history.
-
-- **Fact:** One independently useful assertion, optional tags, and at least one typed provenance entry. Initial provenance types are a person, a URL, and a code reference with repository and path plus optional commit, class, and method. Who recorded the assertion is separate from its provenance and the installation that wrote the revision.
+- **Fact:** One assertion believed true when it was recorded, with a stable ID, creation and update times, and at least one typed provenance entry (person, URL, or code reference). Tags are optional and must be registered in the source first. Clients compare a token for the current snapshot before replacing or deleting it. No fact revisions are stored.
 - **Conflict:** A first-class record flagging one or more fact UUIDs for manual review, with a reason and an `open` or `resolved` status. Conflicts can span sources. They belong to one owning source and never require updates to the linked facts. Resolve by updating the status, optionally adding a resolution note; remove by writing a tombstone. Editing or deleting a member does not automatically resolve the conflict. A reviewer can see when a member is unavailable, without receiving identifiers or details they are not allowed to read.
 
-Distinguish a **fact conflict** from **competing revisions of one resource**. Competing heads arise when independent installations edit the same resource from a common base. The UI and retrieval flag competing live versions instead of choosing a winner. A reviewer resolves the version conflict by writing a revision that names all competing heads as parents. For an edit concurrent with a deletion, report that a competing deletion exists rather than presenting the surviving text as settled.
+For conflict records, revision ancestry determines current heads; deletions are tombstones. Distinguish a **fact conflict** from **competing revisions of one resource**. Competing heads arise when independent installations edit the same resource from a common base. The UI and retrieval flag competing live versions instead of choosing a winner. A reviewer resolves the version conflict by writing a revision that names all competing heads as parents. For an edit concurrent with a deletion, report that a competing deletion exists rather than presenting the surviving text as settled.
 
 ## Index and retrieval
 

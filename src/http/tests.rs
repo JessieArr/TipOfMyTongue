@@ -1,5 +1,5 @@
 use super::*;
-use crate::format::{Source, append_revision};
+use crate::format::Source;
 use axum::{
     body::{Body, to_bytes},
     http::{Method, Request},
@@ -372,7 +372,7 @@ async fn cross_source_crud_retrieval_review_and_redacted_history() {
 }
 
 #[tokio::test]
-async fn preconditions_branch_resolution_deletion_and_unavailable_sources() {
+async fn fact_preconditions_deletion_and_unavailable_sources() {
     let world = World::new();
     let created = world
         .create(1, "facts", LIMITED, fact("Initial data"))
@@ -388,45 +388,34 @@ async fn preconditions_branch_resolution_deletion_and_unavailable_sources() {
         .await;
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
     let source_path = world.dir.path().join("1.jsonl");
-    let input = fs::read_to_string(&source_path).unwrap();
-    let parsed = Source::parse(&input).unwrap();
-    let seed = &parsed.revisions()[0].revision;
-    let mut input = input.clone();
-    for (writer, revision_id) in [(id(121), id(111)), (id(122), id(112))] {
-        let mut next = seed.clone();
-        next.parents = vec![seed.revision_id];
-        next.revision_id = revision_id;
-        input = append_revision(&input, writer, next).unwrap();
-    }
-    fs::write(&source_path, input).unwrap();
+    let (status, updated) = world
+        .send(
+            Method::PUT,
+            &url,
+            LIMITED,
+            json!({"expected_heads":[created["revision_id"]],"snapshot":fact("Reviewed")}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
     let (status, stale) = world
         .send(
             Method::PUT,
             &url,
             LIMITED,
-            json!({"expected_heads":[id(111)],"snapshot":fact("Choose first")}),
+            json!({"expected_heads":[created["revision_id"]],"snapshot":fact("Stale write")}),
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(stale["error"]["code"], "stale_revision");
-    let (status, joined) = world
-        .send(
-            Method::PUT,
-            &url,
-            LIMITED,
-            json!({"expected_heads":[id(112),id(111)],"snapshot":fact("Reviewed both") }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK);
     let (_, detail) = world.send(Method::GET, &url, LIMITED, Value::Null).await;
-    assert_eq!(detail["heads"][0]["parents"], json!([id(111), id(112)]));
-    assert_eq!(detail["history"].as_array().unwrap().len(), 4);
+    assert!(detail.get("history").is_none());
+    assert_eq!(detail["heads"][0]["change"]["assertion"], "Reviewed");
     let (status, _) = world
         .send(
             Method::DELETE,
             &url,
             LIMITED,
-            json!({"expected_heads":[joined["revision_id"]]}),
+            json!({"expected_heads":[updated["revision_id"]]}),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -696,6 +685,98 @@ async fn default_workspace_reads_and_writes_without_auth_but_blocks_cross_origin
     let body: Value =
         serde_json::from_slice(&to_bytes(detail.into_body(), 16384).await.unwrap()).unwrap();
     assert_eq!(body["heads"][0]["change"]["assertion"], "Edited locally");
+    assert!(body.get("history").is_none());
+
+    let tags = format!("/api/v1/sources/{}/tags", sources[0].source_id);
+    let release = format!("{tags}/release");
+    let deployment = format!("{tags}/deployment");
+    let mut snapshot = fact("Tagged locally");
+    snapshot["tags"] = json!(["release"]);
+    let update = json!({"expected_heads":[body["heads"][0]["revision_id"]], "snapshot":snapshot});
+    let unknown = send(Method::PUT, &item, None, update.clone())
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let error: Value =
+        serde_json::from_slice(&to_bytes(unknown.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(error["error"]["code"], "unknown_tag");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Create it before")
+    );
+    assert_eq!(
+        send(Method::POST, &tags, None, json!({"tag_name":"release"}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        send(Method::GET, &release, None, Value::Null)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(Method::PUT, &item, None, update)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(Method::DELETE, &release, None, Value::Null)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        send(
+            Method::PUT,
+            &release,
+            None,
+            json!({"tag_name":"deployment"})
+        )
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::OK
+    );
+    let response = send(Method::GET, &tags, None, Value::Null).await.unwrap();
+    let listed: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 16384).await.unwrap()).unwrap();
+    assert_eq!(listed, json!([{"tag_name":"deployment"}]));
+    let memory_file = dir.path().join("memory.jsonl");
+    let memory = fs::read_to_string(&memory_file).unwrap();
+    let lines: Vec<_> = memory.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[1].starts_with("{\"assertion\":\"Tagged locally\",\"provenance\":"));
+    assert!(lines[1].ends_with("\"tags\":[\"deployment\"]}"));
+    assert_eq!(lines[2], "{\"section\":\"tags\"}");
+    assert_eq!(lines[3], "{\"tag_name\":\"deployment\"}");
+    let detail = send(Method::GET, &item, None, Value::Null).await.unwrap();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(detail.into_body(), 16384).await.unwrap()).unwrap();
+    let delete = json!({"expected_heads":[body["heads"][0]["revision_id"]]});
+    assert_eq!(
+        send(Method::DELETE, &item, None, delete)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        send(Method::DELETE, &deployment, None, Value::Null)
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(fs::read_to_string(memory_file).unwrap().lines().count(), 1);
 }
 
 #[test]

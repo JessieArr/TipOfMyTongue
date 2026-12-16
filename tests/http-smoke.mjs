@@ -1,4 +1,4 @@
-// Run after `cargo build --locked`: node --test tests/pi-smoke.mjs
+// Run after `cargo build --locked`: node --test tests/http-smoke.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,7 +9,6 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { randomBytes } from "node:crypto";
-import { retrieveTomt } from "../examples/pi/client.mjs";
 
 const binary = fileURLToPath(new URL(`../target/debug/tomt${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const fixture = (name) => fileURLToPath(new URL(`./fixtures/${name}.jsonl`, import.meta.url));
@@ -18,22 +17,22 @@ const multi = "00000003-0000-4000-8000-000000000000";
 const generic = "00000004-0000-4000-8000-000000000000";
 
 for (const bearer of [false, true]) {
-  test(`Pi retrieval client works against the real daemon (${bearer ? "bearer" : "no auth"})`, () => smoke(bearer));
+  test(`HTTP retrieval works against the real daemon (${bearer ? "bearer" : "no auth"})`, () => smoke(bearer));
 }
 
 async function smoke(bearer) {
-  const directory = await mkdtemp(join(tmpdir(), "tomt-pi-smoke-"));
+  const directory = await mkdtemp(join(tmpdir(), "tomt-http-smoke-"));
   let child;
   let exited;
   try {
     const token = bearer ? randomBytes(32).toString("hex") : undefined;
     const config = join(directory, "config.json");
     await writeFile(config, JSON.stringify({
-      state_dir: "state", listen: "127.0.0.1:0",
+      state_dir: "state", listen: "127.0.0.1:0", auto_local_embeddings: false,
       sources: [[project, "project"], [multi, "multi-project"], [generic, "generic"]].map(([source_id, name]) => ({ source_id, path: fixture(name) })),
-      clients: { pi: { read: [project, multi], token_env: bearer ? "TOMT_PI_SMOKE_TOKEN" : undefined } },
+      clients: { reader: { read: [project, multi], token_env: bearer ? "TOMT_HTTP_SMOKE_TOKEN" : undefined } },
     }));
-    const env = bearer ? { ...process.env, TOMT_PI_SMOKE_TOKEN: token } : process.env;
+    const env = bearer ? { ...process.env, TOMT_HTTP_SMOKE_TOKEN: token } : process.env;
     child = spawn(binary, ["serve", config], { env, stdio: ["ignore", "ignore", "pipe"] });
     // Attach immediately so cleanup can await an exit even if a startup check fails.
     exited = once(child, "close");
@@ -51,19 +50,31 @@ async function smoke(bearer) {
     let timer;
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("daemon startup timed out")), 5000); });
     const origin = await Promise.race([listen, timeout]).finally(() => clearTimeout(timer));
-    if (bearer) await assert.rejects(() => retrieveTomt(origin, undefined, "8080"), /requires a client token/);
     const filters = { sources: [project] };
-    const result = await retrieveTomt(origin, token, "8080", undefined, { filters });
+    const retrieve = (fact_budget, bearerToken = token) => fetch(new URL("/api/v1/retrieve", origin), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+      },
+      body: JSON.stringify({ prompt: "8080", filters, fact_budget }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (bearer) assert.equal((await retrieve(8, null)).status, 401);
+    const response = await retrieve(8);
+    assert.equal(response.status, 200);
+    const result = await response.json();
     assert.equal(result.groups.length, 1);
     assert.equal(result.facts.length, 2);
     assert.equal(result.facts[1].fact.source_id, multi);
     assert.equal(result.conflicts.length, 1);
     assert.equal(result.facts[0].versions[0].provenance[0].kind, "code");
     assert.ok(!JSON.stringify(result).includes(generic));
-    const deferred = await retrieveTomt(origin, token, "8080", undefined, { filters, factBudget: 1 });
+    const limited = await retrieve(1);
+    assert.equal(limited.status, 200);
+    const deferred = await limited.json();
     assert.equal(deferred.groups.length, 0);
     assert.equal(deferred.deferred.length, 1);
-    await assert.rejects(() => retrieveTomt("http://127.evil.test:8765", token, "8080"), /loopback/);
   } finally {
     if (child) child.kill();
     await exited?.catch(() => {});

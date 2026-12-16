@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use std::{env, fs, path::Path, process::ExitCode};
 use tomt::{
-    format::Source,
+    format::{ResourceKind, Source},
     http,
     local::{Config, Filters, LocalModel, ModelStore, Service, SourceEvent},
 };
@@ -9,12 +9,18 @@ use tomt::{
 fn validate(path: &Path) -> Result<()> {
     let contents = fs::read_to_string(path)?;
     let source = Source::parse(&contents)?;
+    let flat_facts = source
+        .revisions()
+        .iter()
+        .filter(|row| row.revision.change.resource_kind() == ResourceKind::Fact)
+        .count();
     println!(
-        "{}: valid v{} source {} ({} revisions; {} resources with competing heads)",
+        "{}: valid v{} source {} ({} flat facts; {} revisions; {} resources with competing heads)",
         path.display(),
         source.header().version,
         source.header().source_id,
-        source.revisions().len(),
+        flat_facts,
+        source.revisions().len() - flat_facts,
         source
             .heads()
             .values()
@@ -36,7 +42,7 @@ fn print_events(events: Vec<SourceEvent>) -> Result<bool> {
 fn serve(config: Option<&Path>) -> Result<ExitCode> {
     let config = match config {
         Some(path) => Config::load(path)?,
-        None => Config::bootstrap(&env::current_dir()?)?,
+        None => Config::for_directory(&env::current_dir()?)?,
     };
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

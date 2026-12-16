@@ -158,7 +158,6 @@ function provenance(entries) {
 }
 function factText(container, value) {
   container.append(node("p", value.assertion, "assertion"), node("p", `Tags: ${value.tags?.join(", ") || "none"}`));
-  if (value.recorded_by) container.append(node("p", `Recorded by ${value.recorded_by}`));
   container.append(node("strong", "Provenance"), provenance(value.provenance));
 }
 function factCard(record, label) {
@@ -332,9 +331,14 @@ async function inspect(source, kind, id) {
   if (record.heads.length > 1) target.append(warning("Competing revisions. Saving a reviewed version joins all displayed heads."));
   const heads = node("div", null, "columns");
   const writable = access(source)?.writable;
+  const flatFact = kind === "fact" && !record.history;
   for (const head of record.heads) {
-    const card = node("article"); showVersion(card, head);
-    if (writable && head.change.kind !== "tombstone") card.append(action("Edit this version", () => edit(source, kind, record, head.change)));
+    const card = node("article");
+    if (flatFact) {
+      card.append(node("p", `Created ${head.created_at} · Updated ${head.revised_at}`));
+      factText(card, head.change);
+    } else showVersion(card, head);
+    if (writable && head.change.kind !== "tombstone") card.append(action(flatFact ? "Edit fact" : "Edit this version", () => edit(source, kind, record, head.change)));
     if (head.change.kind === "conflict") {
       if (writable && head.change.status === "open") {
         card.append(action("Resolve conflict", () => edit(source, kind, record, { ...head.change, status: "resolved" })));
@@ -356,17 +360,22 @@ async function inspect(source, kind, id) {
   target.append(heads);
   const expected_heads = record.heads.map((head) => head.revision_id);
   if (writable && record.heads.some((head) => head.change.kind !== "tombstone")) target.append(action("Delete", async () => {
-    if (!window.confirm(`Delete this ${kind}? Its history will be retained.`)) return;
+    if (!window.confirm(`Delete this ${kind}?${flatFact ? "" : " Its history will be retained."}`)) return;
     await api(pathFor(source, kind, id), "DELETE", { expected_heads });
-    await browse(); await inspect(source, kind, id); notify("Deletion recorded.");
+    await browse();
+    if (flatFact) $("detail").replaceChildren();
+    else await inspect(source, kind, id);
+    notify(flatFact ? "Fact deleted." : "Deletion recorded.");
   }));
-  const history = node("details"); history.append(node("summary", "Revision history"));
-  for (const version of record.history) {
-    const card = node("article"); showVersion(card, version);
-    if (writable && version.change.kind !== "tombstone") card.append(action("Use as draft", () => edit(source, kind, record, version.change, true)));
-    history.append(card);
+  if (record.history) {
+    const history = node("details"); history.append(node("summary", "Revision history"));
+    for (const version of record.history) {
+      const card = node("article"); showVersion(card, version);
+      if (writable && version.change.kind !== "tombstone") card.append(action("Use as draft", () => edit(source, kind, record, version.change, true)));
+      history.append(card);
+    }
+    target.append(history);
   }
-  target.append(history);
   $("detail").replaceChildren(target);
   target.scrollIntoView({ block: "nearest" });
 }
@@ -450,10 +459,9 @@ function edit(source, kind, record, snapshot = {}, useHistory = false) {
     const assertion = area(snapshot.assertion); assertion.required = true;
     assertion.placeholder = "Example: The development API listens on port 8080.";
     const tags = input("text", snapshot.tags?.join(", "));
-    const author = input("text", snapshot.recorded_by ?? "");
-    form.append(field("Fact", assertion), field("Tags (optional, comma separated)", tags), field("Recorded by (optional)", author));
+    form.append(field("Fact", assertion), field("Tags (optional, comma separated)", tags));
     const readProvenance = provenanceEditor(form, snapshot.provenance ?? [{ kind: "person" }]);
-    collect = () => ({ kind, assertion: assertion.value, tags: tags.value.split(",").map((value) => value.trim()).filter(Boolean), provenance: readProvenance(), recorded_by: author.value.trim() || null });
+    collect = () => ({ kind, assertion: assertion.value, tags: tags.value.split(",").map((value) => value.trim()).filter(Boolean), provenance: readProvenance() });
   } else {
     const reason = area(snapshot.reason); reason.required = true;
     const status = node("select"); status.replaceChildren(option("Open", "open"), option("Resolved", "resolved")); status.value = snapshot.status ?? "open";
@@ -465,7 +473,7 @@ function edit(source, kind, record, snapshot = {}, useHistory = false) {
   const errorMessage = warning("");
   errorMessage.setAttribute("role", "alert");
   errorMessage.hidden = true;
-  const save = node("button", creatingFact ? "Save fact" : "Save revision", "primary");
+  const save = node("button", kind === "fact" ? "Save fact" : "Save revision", "primary");
   save.type = "submit";
   form.append(errorMessage, save, action("Cancel", () => creatingFact ? closeFactComposer(true) : form.remove()));
   submit(form, async () => {

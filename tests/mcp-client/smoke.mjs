@@ -18,6 +18,7 @@ const binary = process.env.TOMT_BIN ? resolve(process.env.TOMT_BIN) : fileURLToP
 );
 const project = "00000002-0000-4000-8000-000000000000";
 const multi = "00000003-0000-4000-8000-000000000000";
+const flat = "00000004-0000-4000-8000-000000000000";
 const sharedFact = "00000106-0000-4000-8000-000000000000";
 const modelHome = process.env.TOMT_MODEL_HOME;
 const token = () => randomBytes(32).toString("hex");
@@ -83,11 +84,14 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     for (const name of ["project", "multi-project"]) {
       await copyFile(new URL(`../fixtures/${name}.jsonl`, import.meta.url), join(directory, `${name}.jsonl`));
     }
+    await writeFile(join(directory, "flat.jsonl"), JSON.stringify({
+      record: "source", version: 1, source_id: flat, source_type: "generic", identifier: "Flat",
+    }) + "\n");
     await writeFile(config, JSON.stringify({
       state_dir: "state", listen: "127.0.0.1:0", auth: "bearer", auto_local_embeddings: false,
-      sources: [{ source_id: project, path: "project.jsonl" }, { source_id: multi, path: "multi-project.jsonl" }],
+      sources: [{ source_id: project, path: "project.jsonl" }, { source_id: multi, path: "multi-project.jsonl" }, { source_id: flat, path: "flat.jsonl" }],
       clients: {
-        editor: { read: [project, multi], write: [project], token_env: "TOMT_SMOKE_EDITOR" },
+        editor: { read: [project, multi, flat], write: [project, flat], token_env: "TOMT_SMOKE_EDITOR" },
         viewer: { read: [project], token_env: "TOMT_SMOKE_VIEWER" },
       },
     }));
@@ -107,12 +111,34 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     const handshake = await post(init, editorAuth);
     assert.equal(handshake.status, 200);
     assert.equal(handshake.headers.has("mcp-session-id"), false);
-    await handshake.json();
+    assert.match((await handshake.json()).result.instructions, /list_sources/);
 
     editor = await connect(daemon.origin, credentials.TOMT_SMOKE_EDITOR);
     viewer = await connect(daemon.origin, credentials.TOMT_SMOKE_VIEWER);
     const tools = (await editor.listTools()).tools;
-    assert.deepEqual(tools.map(t => t.name).sort(), ["create_resource", "delete_resource", "get_resource", "list_resources", "list_sources", "search_memories", "update_resource"]);
+    assert.deepEqual(tools.map(t => t.name).sort(), ["create_resource", "create_tag", "delete_resource", "delete_tag", "get_resource", "get_tag", "list_resources", "list_sources", "list_tags", "rename_tag", "search_memories", "update_resource"]);
+    assert.match(tools.find(t => t.name === "create_resource").inputSchema.properties.source_id.description, /list_sources/);
+    const { sources } = await call(editor, "list_sources");
+    const destination = sources.find(s => s.metadata?.identifier === "Flat" && s.writable && s.available);
+    assert.equal(destination?.source_id, flat);
+    const source_id = destination.source_id;
+    const refTag = { source_id, tag_name: "release" };
+    const tagged = { source_id, snapshot: { ...fact("Tag smoke test"), tags: ["release"] } };
+    await call(viewer, "list_tags", { source_id: flat }, "not_found");
+    await call(viewer, "create_tag", refTag, "forbidden");
+    await call(editor, "create_resource", tagged, "unknown_tag");
+    await call(editor, "create_tag", refTag);
+    assert.deepEqual(await call(editor, "get_tag", refTag), { tag_name: "release" });
+    assert.deepEqual((await call(editor, "list_tags", { source_id: flat })).tags, [{ tag_name: "release" }]);
+    const flatFact = await call(editor, "create_resource", tagged);
+    await call(editor, "delete_tag", refTag, "tag_in_use");
+    await call(editor, "rename_tag", { ...refTag, new_tag_name: "deployment" });
+    const factRef = { source_id: flat, kind: "fact", resource_id: flatFact.resource_id };
+    const renamed = await call(editor, "get_resource", factRef);
+    assert.deepEqual(renamed.heads[0].change.tags, ["deployment"]);
+    assert.equal(renamed.history, undefined);
+    await call(editor, "delete_resource", { ...factRef, expected_heads: [renamed.heads[0].revision_id] });
+    await call(editor, "delete_tag", { ...refTag, tag_name: "deployment" });
     assert(tools.find(t => t.name === "update_resource").inputSchema.required.includes("expected_heads"));
     assert.deepEqual((await call(viewer, "list_sources")).sources.map(s => s.source_id), [project]);
     const ports = await call(editor, "search_memories", { prompt: "port" });
@@ -172,7 +198,7 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     await daemon.stop();
     const state = join(directory, "state");
     const indexes = (await readdir(state)).filter(name => name.startsWith("index-"));
-    assert.equal(indexes.length, 2);
+    assert.equal(indexes.length, 3);
     for (const name of indexes) await rm(join(state, name));
     daemon = await start(config, credentials);
     editor = await connect(daemon.origin, credentials.TOMT_SMOKE_EDITOR);
@@ -181,9 +207,7 @@ test("MCP on a clean installation: grants, compare-and-write, and index recovery
     assert.equal(recovered.facts[0].versions[0].revision_id, updated.revision_id);
     await call(editor, "delete_resource", { ...ref, kind: "fact", expected_heads: [updated.revision_id] });
     assert.deepEqual((await call(editor, "search_memories", { prompt: "smoke9337" })).groups, []);
-    const deleted = await call(editor, "get_resource", { ...ref, kind: "fact" });
-    assert.equal(deleted.heads[0].change.kind, "tombstone");
-    assert(deleted.history.some(row => row.revision_id === updated.revision_id));
+    await call(editor, "get_resource", { ...ref, kind: "fact" }, "not_found");
   } finally {
     await editor?.close();
     await viewer?.close();

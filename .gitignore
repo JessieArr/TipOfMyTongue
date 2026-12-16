@@ -4,7 +4,7 @@
 /dist/
 /tests/mcp-client/node_modules/
 
-# Local identity, registration, and rebuildable indexes
+# Local identity and rebuildable indexes
 /.tomt/
 *.tomt-vectors.sqlite3
 

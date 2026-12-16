@@ -4,10 +4,10 @@ use super::{
     run,
 };
 use crate::{
-    format::ResourceKind,
+    format::{ResourceKind, Tag},
     local::{
         CatalogError, CatalogFilters, Filters, Mutation, Receipt, ResourceView, SearchResult,
-        Snapshot, SourceAccess, WriteError,
+        Snapshot, SourceAccess, TagMutation, WriteError,
     },
 };
 use axum::{
@@ -34,6 +34,11 @@ pub(super) fn routes() -> Router<Arc<App>> {
             get(super::models::list).post(super::models::install),
         )
         .route("/models/{model}/download", get(super::models::download))
+        .route("/sources/{source}/tags", get(list_tags).post(create_tag))
+        .route(
+            "/sources/{source}/tags/{tag_name}",
+            get(get_tag).put(rename_tag).delete(delete_tag),
+        )
         .route("/sources/{source}/{collection}", get(list).post(create))
         .route(
             "/sources/{source}/{collection}/{id}",
@@ -136,6 +141,19 @@ impl From<CatalogError> for ApiError {
             CatalogError::Invalid(message) => {
                 Self::new(S::UNPROCESSABLE_ENTITY, "invalid_resource", message)
             }
+            CatalogError::Write(WriteError::UnknownTag(_)) => {
+                Self::new(S::UNPROCESSABLE_ENTITY, "unknown_tag", error.to_string())
+            }
+            CatalogError::TagExists(_) => Self::new(S::CONFLICT, "tag_exists", error.to_string()),
+            CatalogError::TagInUse(_) => Self::new(S::CONFLICT, "tag_in_use", error.to_string()),
+            CatalogError::TagCommitted(cause) => {
+                eprintln!("tomt: tag post-write work failed: {cause:#}");
+                Self::new(
+                    S::SERVICE_UNAVAILABLE,
+                    "write_committed",
+                    "tag change was written; do not retry blindly",
+                )
+            }
             CatalogError::Write(WriteError::Invalid(error)) => Self::new(
                 S::UNPROCESSABLE_ENTITY,
                 "invalid_resource",
@@ -156,7 +174,7 @@ impl From<CatalogError> for ApiError {
                 let mut error = Self::new(
                     S::SERVICE_UNAVAILABLE,
                     "write_committed",
-                    "revision was appended; do not retry the write blindly",
+                    "source change was written; do not retry the write blindly",
                 );
                 error.committed = Some(receipt);
                 error
@@ -295,6 +313,78 @@ async fn sources(
 ) -> Result<Json<Vec<SourceAccess>>, ApiError> {
     run(app, move |service| {
         Ok(Json(service.source_access(&client.0)?))
+    })
+    .await
+}
+
+async fn list_tags(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    Path(source): Path<String>,
+) -> Result<Json<Vec<Tag>>, ApiError> {
+    let source = id(&source)?;
+    run(app, move |service| {
+        Ok(Json(service.list_tags(&client.0, source)?))
+    })
+    .await
+}
+
+async fn get_tag(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    Path((source, tag_name)): Path<(String, String)>,
+) -> Result<Json<Tag>, ApiError> {
+    let source = id(&source)?;
+    run(app, move |service| {
+        Ok(Json(service.get_tag(&client.0, source, tag_name)?))
+    })
+    .await
+}
+
+async fn create_tag(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    Path(source): Path<String>,
+    payload: Result<Json<Tag>, JsonRejection>,
+) -> Result<(StatusCode, Json<Tag>), ApiError> {
+    let source = id(&source)?;
+    let Tag { tag_name } = body(payload)?;
+    run(app, move |service| {
+        Ok((
+            StatusCode::CREATED,
+            Json(service.mutate_tag(&client.0, source, TagMutation::Create(tag_name))?),
+        ))
+    })
+    .await
+}
+
+async fn rename_tag(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    Path((source, old)): Path<(String, String)>,
+    payload: Result<Json<Tag>, JsonRejection>,
+) -> Result<Json<Tag>, ApiError> {
+    let source = id(&source)?;
+    let Tag { tag_name: new } = body(payload)?;
+    run(app, move |service| {
+        Ok(Json(service.mutate_tag(
+            &client.0,
+            source,
+            TagMutation::Rename { old, new },
+        )?))
+    })
+    .await
+}
+
+async fn delete_tag(
+    State(app): State<Arc<App>>,
+    Extension(client): Extension<Client>,
+    Path((source, tag_name)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let source = id(&source)?;
+    run(app, move |service| {
+        service.mutate_tag(&client.0, source, TagMutation::Delete(tag_name))?;
+        Ok(StatusCode::NO_CONTENT)
     })
     .await
 }

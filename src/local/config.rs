@@ -73,6 +73,16 @@ fn default_listen() -> SocketAddr {
 }
 
 impl Config {
+    /// Load the workspace's own configuration, or use its default memory file.
+    pub fn for_directory(directory: &Path) -> Result<Self> {
+        let config = directory.join("tomt.json");
+        if file_exists(&config)? {
+            Self::load(&config)
+        } else {
+            Self::bootstrap(directory)
+        }
+    }
+
     /// Set up the implicit single-source workspace without replacing any existing file.
     pub fn bootstrap(directory: &Path) -> Result<Self> {
         let directory = directory
@@ -96,30 +106,23 @@ impl Config {
             );
         }
         let path = directory.join("memory.jsonl");
-        let pin = state_dir.join("source-id");
-        if !file_exists(&pin)? {
-            if !file_exists(&path)? {
-                let header = Record::Source(Header {
-                    version: VERSION,
-                    source_id: Uuid::new_v4(),
-                    source_type: SourceType::Generic,
-                    identifier: "Local memory".into(),
-                    project_keys: Vec::new(),
-                });
-                let mut bytes = serde_json::to_vec(&header)?;
-                bytes.push(b'\n');
-                create_once(&path, &bytes)?;
-            }
-            let bytes = read_source(&path)?;
-            let source = Source::parse(&bytes)
-                .with_context(|| format!("cannot adopt existing {}", path.display()))?;
-            create_once(&pin, format!("{}\n", source.header().source_id).as_bytes())?;
+        if !file_exists(&path)? {
+            let header = Record::Source(Header {
+                version: VERSION,
+                source_id: Uuid::new_v4(),
+                source_type: SourceType::Generic,
+                identifier: "Local memory".into(),
+                project_keys: Vec::new(),
+            });
+            let mut bytes = serde_json::to_vec(&header)?;
+            bytes.push(b'\n');
+            create_once(&path, &bytes)?;
         }
-        let source_id: Uuid = read_source(&pin)?
-            .trim()
-            .parse()
-            .context("invalid local source UUID")?;
-        ensure!(!source_id.is_nil(), "nil local source UUID");
+        let bytes = read_source(&path)?;
+        let source_id = Source::parse(&bytes)
+            .with_context(|| format!("cannot adopt existing {}", path.display()))?
+            .header()
+            .source_id;
 
         let grants = Grants {
             read: [source_id].into(),

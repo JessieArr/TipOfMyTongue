@@ -10,24 +10,23 @@ By default, loopback clients use the local profile without `Authorization`. If y
 | --- | --- | --- |
 | `GET` | `/sources` | Your read and/or write grants and each source's availability. Header metadata requires read access. No file paths or token configuration are returned. |
 | `GET` | `/sources/{source_id}/{collection}` | Current resource heads. `collection` is `facts` or `conflicts`. |
-| `GET` | `/sources/{source_id}/{collection}/{resource_id}` | Current heads and immutable history, including deletion revisions. History is in source file order, not chronological or ancestry order. |
+| `GET` | `/sources/{source_id}/{collection}/{resource_id}` | Current snapshots and, where applicable, history in source file order, including deletion revisions. |
 | `POST` | `/sources/{source_id}/{collection}` | Create from `{ "snapshot": { ... } }`, returning `201` and a receipt. |
 | `PUT` | `/sources/{source_id}/{collection}/{resource_id}` | Append a full snapshot from `{ "expected_heads": [UUID, ...], "snapshot": { ... } }`, returning `200` and a receipt. |
 | `DELETE` | `/sources/{source_id}/{collection}/{resource_id}` | Append a tombstone from `{ "expected_heads": [UUID, ...] }`, returning `200` and a receipt. |
 
-The daemon assigns UUIDs and timestamps. A write receipt contains `source_id`, `resource_id`, and `revision_id`, not the stored snapshot. Read grants and write grants are independent. For an update or deletion, submit exactly the IDs of all heads you reviewed, in any order. This includes deletion heads in an edit/delete race. An update against a sole tombstone is an explicit restore. Tombstoned resources are excluded from lists unless `include_deleted=true`; deletion removes a resource from normal retrieval, not from JSONL or Git history.
+The daemon assigns UUIDs and timestamps. A write receipt contains `source_id`, `resource_id`, and `revision_id`, not the stored snapshot. Read grants and write grants are independent. For an update or deletion, submit exactly the IDs in `heads[].revision_id` that you reviewed, in any order. For a fact, there is one current snapshot with an opaque write token and no `history`; deletion removes the JSONL record. The existing wire names keep clients compatible and do not imply stored fact revisions. For conflicts, include any deletion heads in an edit/delete race. Updating a sole tombstone restores it; list tombstones with `include_deleted=true`.
 
 Conflict lists accept `status=open|resolved` and a member filter with **both** `member_source_id` and `member_fact_id`. The status and member must match the same current conflict head. Unreadable owners look like missing resources; filtering by an unreadable member source returns an empty list. Conflict snapshots in both current heads and history omit unreadable member links.
 
-Fact snapshot example:
+Fact snapshot example (register `development` first):
 
 ```json
 {
   "kind": "fact",
   "assertion": "The development API uses port 8080.",
   "tags": ["development"],
-  "provenance": [{ "kind": "person", "name": "Casey" }],
-  "recorded_by": "Casey"
+  "provenance": [{ "kind": "person", "name": "Casey" }]
 }
 ```
 
@@ -48,6 +47,20 @@ Most API errors have the form `{ "error": { "code": "...", "message": "..." } }`
 | `503` | `write_committed`: the source changed successfully but post-write work failed. `error.committed` contains the receipt. Reconcile or read back rather than appending again. |
 
 Invalid input may return `400` or `422`; oversized requests return `413`, and unsupported media types return `415`.
+
+## Tags
+
+These routes are relative to `/api/v1`. Use the URL-encoded `tag_name` for item routes. Listing and lookup require a read grant; writes require a write grant on the source.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| `GET` | `/sources/{source_id}/tags` | Array of tag records. |
+| `GET` | `/sources/{source_id}/tags/{tag_name}` | One tag record. |
+| `POST` | `/sources/{source_id}/tags` | Create with `{"tag_name":"release"}`; returns `201` and the tag. |
+| `PUT` | `/sources/{source_id}/tags/{tag_name}` | Rename with `{"tag_name":"deployment"}`; returns the renamed tag and updates all fact references atomically. |
+| `DELETE` | `/sources/{source_id}/tags/{tag_name}` | Delete an unused tag; returns `204`. |
+
+Assign tags by exact name in a fact's `tags` array. A create or update that uses an unknown tag returns `422 unknown_tag` and asks the caller to create it first. A duplicate name or deletion of an in-use tag returns `409 tag_exists` or `409 tag_in_use`.
 
 ## Retrieval contract
 
@@ -82,13 +95,11 @@ Use **Load query history** in the browser or call `GET /api/v1/query-history`. T
 
 Each entry has `prompt`, `source` (`api` for REST and browser searches, or `mcp`), `result_count` (returned match groups, excluding deferred groups and related facts), and `completed_at` (UTC). Searches with zero results are included. History reads, rejected searches, and offline CLI searches are not counted.
 
-## Minimal Pi integration
+## HTTP smoke test
 
-[The example extension](../examples/pi/tomt.ts) registers one read-only tool, `tomt_retrieve`. No token is needed for the default local daemon. For bearer mode, configure a read-only client profile for Pi and set `TOMT_TOKEN` to its token. In either mode, set `TOMT_URL` only if the daemon uses a different literal loopback origin. Load it with `pi -e ./examples/pi/tomt.ts`. The model can supply search terms only; it cannot choose credentials or mutate configuration or resources. Tool results may become part of the model request and Pi transcript. Only grant sources that you are willing to expose in that context.
-
-The model-free smoke test runs the extension's HTTP client against a real daemon and verifies cross-source expansion, provenance, and deferral:
+The smoke test runs against a real daemon and verifies cross-source expansion, provenance, and deferral in both authentication modes. For agent integration, see [MCP over Streamable HTTP](mcp.md).
 
 ```sh
 cargo build --locked
-node --test tests/pi-smoke.mjs
+node --test tests/http-smoke.mjs
 ```

@@ -14,11 +14,13 @@ pub enum WriteError {
     ExternalChange,
     #[error("stale revision parents: a write must name exactly the current heads")]
     Stale,
+    #[error("Tag {0:?} does not exist in this source. Create it before adding it to a fact.")]
+    UnknownTag(String),
     #[error(transparent)]
     Invalid(#[from] crate::format::FormatError),
     #[error("file write failed: {0}")]
     Io(#[from] std::io::Error),
-    #[error("revision was committed to the source, but post-write work failed: {0:#}")]
+    #[error("change was committed to the source, but post-write work failed: {0:#}")]
     Committed(anyhow::Error),
 }
 
@@ -75,15 +77,30 @@ impl Service {
                 return Err(WriteError::Denied);
             }
         }
+        if let Change::Fact { tags, .. } = &revision.change
+            && let Some(tag) = tags.iter().find(|tag| !source.flat.tags.contains(*tag))
+        {
+            return Err(WriteError::UnknownTag(tag.clone()));
+        }
         let updated = append_revision(&current, self.installation_id, revision)?;
+        slot.commit_source(&current, updated)
+    }
+}
+
+impl super::Slot {
+    pub(super) fn commit_source(
+        &mut self,
+        current: &str,
+        updated: String,
+    ) -> Result<(), WriteError> {
         let parsed = Source::parse(&updated)?;
-        if let Err(error) = replace_if_unchanged(&slot.path, &current, &updated, || {}) {
+        if let Err(error) = replace_if_unchanged(&self.path, current, &updated, || {}) {
             if matches!(error, WriteError::Committed(_)) {
-                slot.ready = None;
+                self.ready = None;
             }
             return Err(error);
         }
-        slot.install_index(updated, &parsed)
+        self.install_index(updated, &parsed)
             .map_err(WriteError::Committed)
     }
 }

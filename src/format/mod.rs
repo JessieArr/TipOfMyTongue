@@ -1,7 +1,10 @@
-//! Strict v1 JSONL reader and in-memory append operation.
+//! Strict JSONL reader for flat facts, tags, and conflict history.
+mod flat;
 mod graph;
 mod model;
 
+pub(crate) use flat::valid_tag_name;
+pub use flat::{Fact, Tag};
 pub use model::*;
 
 use serde::Deserialize;
@@ -50,6 +53,7 @@ pub struct Source {
     sections: Vec<(Uuid, usize)>, // Installation ID and marker byte offset.
     revisions: Vec<AuthoredRevision>,
     heads: BTreeMap<Uuid, Vec<Uuid>>,
+    pub(crate) flat: flat::Flat,
 }
 
 impl Source {
@@ -80,12 +84,20 @@ impl Source {
             return Err(FormatError::new(1, "first record must be a source header"));
         };
         validate_header(&header)?;
+        flat::parse(header, lines, first.len())
+    }
 
+    fn parse_revisions<'a>(
+        header: Header,
+        lines: impl Iterator<Item = &'a str>,
+        mut offset: usize,
+        first_line: usize,
+        flat: flat::Flat,
+    ) -> Result<Self, FormatError> {
         let mut sections = Vec::new();
         let mut revisions = Vec::new();
-        let mut offset = first.len();
         for (i, raw) in lines.enumerate() {
-            let line = i + 2;
+            let line = i + first_line;
             check_line(raw, line)?;
             match decode(raw, line)? {
                 Record::Source(_) => {
@@ -103,6 +115,11 @@ impl Source {
                     sections.push((installation_id, offset));
                 }
                 Record::Revision(revision) => {
+                    require(
+                        line,
+                        revision.change.resource_kind() == ResourceKind::Conflict,
+                        "only conflict revisions belong in the conflicts section",
+                    )?;
                     let &(installation_id, _) = sections.last().ok_or_else(|| {
                         FormatError::new(line, "revision outside an installation section")
                     })?;
@@ -116,12 +133,15 @@ impl Source {
             }
             offset += raw.len();
         }
-        let heads = graph::validate(&revisions)?;
+        let mut heads = graph::validate(&revisions)?;
+        flat.project(&mut revisions, &mut heads)?;
+        revisions.sort_unstable_by_key(|row| row.line);
         Ok(Self {
             header,
             sections,
             revisions,
             heads,
+            flat,
         })
     }
 
@@ -137,15 +157,24 @@ impl Source {
     }
 }
 
-/// Append a revision to its writer's section (or insert a new section in UUID order).
-/// All existing record bytes are preserved. This is not a filesystem write or a
-/// stale-head check; callers must enforce mutation preconditions and write atomically.
+/// Apply a fact snapshot or append a conflict revision to its writer's section.
+/// This is not a filesystem write or a stale-head check; callers must enforce
+/// mutation preconditions and write atomically.
 pub fn append_revision(
     input: &str,
     installation_id: Uuid,
     revision: Revision,
 ) -> Result<String, FormatError> {
     let source = Source::parse(input)?;
+    let mut flat = source.flat;
+    if revision.change.resource_kind() == ResourceKind::Fact {
+        flat.apply(revision)?;
+        return flat.encode(source.header);
+    }
+    if flat.conflicts.is_empty() {
+        flat.conflicts = "{\"section\":\"conflicts\"}\n".into();
+        return append_revision(&flat.encode(source.header)?, installation_id, revision);
+    }
     let index = source
         .sections
         .partition_point(|&(id, _)| id < installation_id);
@@ -243,15 +272,9 @@ fn validate_revision(revision: &Revision, line: usize) -> Result<(), FormatError
             assertion,
             tags,
             provenance,
-            recorded_by,
         } => {
             require(line, nonblank(assertion), "blank fact assertion")?;
             require(line, tags.iter().all(|tag| nonblank(tag)), "blank tag")?;
-            require(
-                line,
-                recorded_by.as_deref().is_none_or(nonblank),
-                "blank recorded_by",
-            )?;
             require(
                 line,
                 !provenance.is_empty(),

@@ -7,12 +7,14 @@ mod search;
 mod semantic;
 #[cfg(test)]
 mod semantic_tests;
+mod tags;
 mod write;
 
 pub use catalog::*;
 pub use config::Config;
 pub use models::{LocalModel, ModelStore};
 pub use search::*;
+pub use tags::TagMutation;
 pub use write::WriteError;
 
 use anyhow::{Context, Result, ensure};

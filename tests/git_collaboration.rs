@@ -4,7 +4,7 @@ use std::{
     process::{Command, Output},
 };
 use tempfile::TempDir;
-use tomt::format::{Change, ConflictStatus, ResourceKind, Revision, Source, append_revision};
+use tomt::format::{Change, ConflictStatus, Revision, Source, append_revision};
 use uuid::Uuid;
 
 const PROJECT: &str = include_str!("fixtures/project.jsonl");
@@ -95,203 +95,122 @@ impl Clones {
     }
 }
 
-fn fact(resource: u32, revision: u32, parents: &[u32], assertion: &str) -> Revision {
-    Revision {
-        resource_id: id(resource),
-        revision_id: id(revision),
-        parents: parents.iter().copied().map(id).collect(),
-        created_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-        // Deliberately equal timestamps: ancestry alone chooses the heads.
-        revised_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-        change: Change::Fact {
-            assertion: assertion.into(),
-            tags: vec![],
-            recorded_by: None,
-            provenance: vec![tomt::format::Provenance::Person {
-                name: "Casey".into(),
-            }],
-        },
-    }
-}
-
-fn check_owner(source: &Source, revision: u32, installation: u32) {
-    let row = source
+fn edit_fact(clones: &Clones, side: &str, resource: u32, assertion: &str) {
+    let path = clones.0.path().join(side).join("project.jsonl");
+    let input = fs::read_to_string(path).unwrap();
+    let source = Source::parse(&input).unwrap();
+    let mut edit = source
         .revisions()
         .iter()
-        .find(|row| row.revision.revision_id == id(revision))
-        .unwrap();
-    assert_eq!(row.installation_id, id(installation));
+        .find(|row| row.revision.resource_id == id(resource))
+        .unwrap()
+        .revision
+        .clone();
+    edit.parents = vec![edit.revision_id];
+    if let Change::Fact {
+        assertion: text, ..
+    } = &mut edit.change
+    {
+        *text = assertion.into();
+    }
+    clones.append(side, "project.jsonl", A, edit);
+}
+
+fn revise_conflict(clones: &Clones, side: &str, writer: u32, revision_id: u32) {
+    let source = Source::parse(MULTI).unwrap();
+    let mut next = source.revisions().last().unwrap().revision.clone();
+    assert_eq!(next.revision_id, id(0x207));
+    next.parents = vec![next.revision_id];
+    next.revision_id = id(revision_id);
+    if let Change::Conflict {
+        status, resolution, ..
+    } = &mut next.change
+    {
+        *status = ConflictStatus::Resolved;
+        *resolution = Some(format!("Reviewed by {side}"));
+    }
+    clones.append(side, "multi.jsonl", writer, next);
 }
 
 #[test]
-fn independent_additions_to_established_sections_merge_with_cross_source_conflict() {
+fn independent_fact_edits_merge_and_preserve_cross_source_links() {
     let clones = Clones::new();
-    clones.append(
-        "left",
-        "project.jsonl",
-        A,
-        fact(0x301, 0x401, &[], "Support accepts email."),
-    );
-    clones.append(
-        "right",
-        "project.jsonl",
-        B,
-        fact(0x302, 0x402, &[], "Nightly builds are available."),
-    );
-    let initial = Source::parse(MULTI).unwrap();
-    // The second installation revises the conflict without touching member facts.
-    let mut resolved = initial.revisions().last().unwrap().revision.clone();
-    assert_eq!(resolved.revision_id, id(0x207));
-    resolved.parents = vec![resolved.revision_id];
-    resolved.revision_id = id(0x403);
-    if let Change::Conflict {
-        status, resolution, ..
-    } = &mut resolved.change
-    {
-        *status = ConflictStatus::Resolved;
-        *resolution = Some("Integration tests override the default port.".into());
-    } else {
-        panic!("fixture must end with a conflict");
-    }
-    clones.append("right", "multi.jsonl", B, resolved);
+    edit_fact(&clones, "left", 0x102, "The release notes moved.");
+    edit_fact(&clones, "right", 0x105, "Offline help was removed.");
+    revise_conflict(&clones, "right", B, 0x403);
     clones.clean_merge();
 
-    let project = Source::parse(&clones.read("project.jsonl")).unwrap();
-    assert_eq!(project.revisions().len(), 6);
-    check_owner(&project, 0x401, A);
-    check_owner(&project, 0x402, B);
-    let conflict = Source::parse(&clones.read("multi.jsonl")).unwrap();
-    check_owner(&conflict, 0x207, A);
-    check_owner(&conflict, 0x403, B);
-    assert_eq!(conflict.heads()[&id(0x107)], [id(0x403)]);
+    let bytes = clones.read("project.jsonl");
+    assert!(bytes.contains("The release notes moved."));
+    assert!(bytes.contains("Offline help was removed."));
+    let project = Source::parse(&bytes).unwrap();
+    assert_eq!(project.revisions().len(), 4);
+    let multi = Source::parse(&clones.read("multi.jsonl")).unwrap();
+    assert_eq!(multi.heads()[&id(0x107)], [id(0x403)]);
+    let resolved = multi.revisions().last().unwrap();
+    assert_eq!(resolved.installation_id, id(B));
     let Change::Conflict {
         members, status, ..
-    } = &conflict.revisions().last().unwrap().revision.change
+    } = &resolved.revision.change
     else {
         panic!("expected conflict");
     };
     assert_eq!(*status, ConflictStatus::Resolved);
-    assert_eq!(members.len(), 2);
     assert_eq!(members[0].source_id, project.header().source_id);
-    assert_eq!(project.heads()[&members[0].fact_id], [id(0x203)]);
-    assert_eq!(members[1].source_id, conflict.header().source_id);
-    assert_eq!(conflict.heads()[&members[1].fact_id], [id(0x206)]);
+    assert!(project.heads().contains_key(&members[0].fact_id));
+    assert_eq!(members[1].source_id, multi.header().source_id);
+    assert!(multi.heads().contains_key(&members[1].fact_id));
 }
 
 #[test]
-fn new_sections_in_same_gap_require_lossless_textual_repair() {
+fn concurrent_edits_to_one_fact_require_a_git_resolution() {
     let clones = Clones::new();
-    clones.append(
-        "left",
-        "project.jsonl",
-        0x20,
-        fact(0x301, 0x401, &[], "Left fact."),
-    );
-    clones.append(
-        "right",
-        "project.jsonl",
-        0x30,
-        fact(0x302, 0x402, &[], "Right fact."),
-    );
+    edit_fact(&clones, "left", 0x103, "Uses port 3000.");
+    edit_fact(&clones, "right", 0x103, "Uses port 3001.");
     assert_eq!(clones.merge().status.code(), Some(1));
+    let merged = clones.read("project.jsonl");
     assert!(
-        Source::parse(&clones.read("project.jsonl"))
+        Source::parse(&merged)
             .unwrap_err()
             .to_string()
             .contains("Git conflict marker")
     );
-
-    // Use Git's two complete staged versions rather than trusting conflict hunk boundaries.
     let left = clones.0.path().join("left");
     let ours = ok(&left, &["show", ":2:project.jsonl"]);
-    let theirs = ok(&left, &["show", ":3:project.jsonl"]);
-    let next = format!(
-        "{{\"record\":\"installation\",\"installation_id\":\"{}\"}}",
-        id(0x40)
-    );
-    let right_marker = format!(
-        "{{\"record\":\"installation\",\"installation_id\":\"{}\"}}",
-        id(0x30)
-    );
-    let new_section = &theirs[theirs.find(&right_marker).unwrap()..theirs.find(&next).unwrap()];
-    let repaired = ours.replacen(&next, &format!("{new_section}{next}"), 1);
-    let source = Source::parse(&repaired).unwrap();
-    assert_eq!(source.revisions().len(), 6);
-    check_owner(&source, 0x401, 0x20);
-    check_owner(&source, 0x402, 0x30);
-    fs::write(left.join("project.jsonl"), &repaired).unwrap();
-    Clones::commit(&left, "preserve both new sections");
-    assert_eq!(ok(&left, &["show", "HEAD:project.jsonl"]), repaired);
+    let resolved = ours.replace("Uses port 3000.", "Port is configurable.");
+    fs::write(left.join("project.jsonl"), &resolved).unwrap();
+    Clones::commit(&left, "Resolve the fact in Git");
+    let source = Source::parse(&resolved).unwrap();
+    assert_eq!(source.heads()[&id(0x103)].len(), 1);
+    assert_eq!(source.revisions().len(), 4);
 }
 
 #[test]
-fn concurrent_fact_edits_stay_competing_until_joined() {
+fn concurrent_conflict_revisions_can_still_be_joined() {
     let clones = Clones::new();
-    clones.append(
-        "left",
-        "project.jsonl",
-        A,
-        fact(0x103, 0x401, &[0x203], "Uses port 3000."),
-    );
-    clones.append(
-        "right",
-        "project.jsonl",
-        B,
-        fact(0x103, 0x402, &[0x203], "Uses port 3001."),
-    );
-    clones.clean_merge();
-    let merged = clones.read("project.jsonl");
+    revise_conflict(&clones, "left", A, 0x401);
+    revise_conflict(&clones, "right", B, 0x402);
+    // Both branches append at the end; Git may leave a textual conflict.
+    let result = clones.merge();
+    let mut merged = clones.read("multi.jsonl");
+    if !result.status.success() {
+        let left = clones.0.path().join("left");
+        let ours = ok(&left, &["show", ":2:multi.jsonl"]);
+        let theirs = ok(&left, &["show", ":3:multi.jsonl"]);
+        let marker = format!(
+            "{{\"record\":\"installation\",\"installation_id\":\"{}\"}}",
+            id(B)
+        );
+        merged = format!("{ours}{}", &theirs[theirs.find(&marker).unwrap()..]);
+    }
     let source = Source::parse(&merged).unwrap();
-    assert_eq!(source.heads()[&id(0x103)], [id(0x401), id(0x402)]);
-    let joined = append_revision(
-        &merged,
-        id(A),
-        fact(0x103, 0x403, &[0x401, 0x402], "Port is configurable."),
-    )
-    .unwrap();
+    assert_eq!(source.heads()[&id(0x107)], [id(0x401), id(0x402)]);
+    let mut joined = source.revisions().last().unwrap().revision.clone();
+    joined.parents = source.heads()[&id(0x107)].clone();
+    joined.revision_id = id(0x403);
+    let joined = append_revision(&merged, id(B), joined).unwrap();
     assert_eq!(
-        Source::parse(&joined).unwrap().heads()[&id(0x103)],
+        Source::parse(&joined).unwrap().heads()[&id(0x107)],
         [id(0x403)]
     );
-}
-
-#[test]
-fn deletion_racing_edit_is_preserved_and_can_be_chosen_in_review() {
-    let clones = Clones::new();
-    clones.append(
-        "left",
-        "project.jsonl",
-        A,
-        fact(0x103, 0x401, &[0x203], "Uses port 3000."),
-    );
-    let mut deletion = fact(0x103, 0x402, &[0x203], "unused");
-    deletion.change = Change::Tombstone {
-        resource_kind: ResourceKind::Fact,
-    };
-    clones.append("right", "project.jsonl", B, deletion);
-    clones.clean_merge();
-    let merged = clones.read("project.jsonl");
-    let source = Source::parse(&merged).unwrap();
-    assert_eq!(source.heads()[&id(0x103)], [id(0x401), id(0x402)]);
-    let is_deleted = |source: &Source, revision| {
-        source
-            .revisions()
-            .iter()
-            .find(|row| row.revision.revision_id == id(revision))
-            .unwrap()
-            .revision
-            .change
-            .is_tombstone()
-    };
-    assert!(!is_deleted(&source, 0x401));
-    assert!(is_deleted(&source, 0x402));
-    assert_eq!(clones.read("multi.jsonl"), MULTI);
-    let mut resolution = fact(0x103, 0x403, &[0x401, 0x402], "unused");
-    resolution.change = Change::Tombstone {
-        resource_kind: ResourceKind::Fact,
-    };
-    let joined = append_revision(&merged, id(B), resolution).unwrap();
-    let source = Source::parse(&joined).unwrap();
-    assert_eq!(source.heads()[&id(0x103)], [id(0x403)]);
-    assert!(is_deleted(&source, 0x403));
 }

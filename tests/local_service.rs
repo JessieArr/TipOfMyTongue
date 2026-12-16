@@ -53,7 +53,6 @@ fn assertion(resource: u32, revision: u32, parents: &[u32], text: &str) -> Revis
         Change::Fact {
             assertion: text.into(),
             tags: vec![],
-            recorded_by: None,
             provenance: vec![Provenance::Person {
                 name: "Author".into(),
             }],
@@ -244,71 +243,41 @@ fn malformed_missing_and_duplicate_sources_do_not_serve_stale_data() {
     );
 }
 
+fn port_head(input: &str) -> Uuid {
+    Source::parse(input).unwrap().heads()[&id(PORT)][0]
+}
+
 #[test]
-fn branches_keep_all_live_and_deletion_heads_without_indexing_ancestors() {
+fn only_the_current_fact_is_indexed_and_deletion_removes_it() {
     let workspace = Workspace::new();
     let changed = append_revision(
         PROJECT,
         id(0x10),
-        assertion(PORT, 0x601, &[0x203], "Experimental port 3000."),
+        assertion(PORT, 0x601, &[], "Experimental port 3000."),
     )
     .unwrap();
-    let changed = append_revision(
-        &changed,
-        id(0x40),
-        assertion(PORT, 0x602, &[0x203], "Experimental port 3001."),
-    )
-    .unwrap();
-    let changed = append_revision(
-        &changed,
-        id(0x70),
-        rev(
-            PORT,
-            0x603,
-            &[0x203],
-            Change::Tombstone {
-                resource_kind: ResourceKind::Fact,
-            },
-        ),
-    )
-    .unwrap();
-    fs::write(workspace.path("project.jsonl"), changed).unwrap();
+    fs::write(workspace.path("project.jsonl"), &changed).unwrap();
     let mut service = workspace.open();
     assert!(search(&mut service, "all", "8080").groups.is_empty());
     let result = search(&mut service, "all", "3000");
-    let matched = result
-        .facts
-        .iter()
-        .find(|row| row.fact.fact_id == id(PORT))
-        .unwrap();
-    assert_eq!(
-        matched
-            .versions
-            .iter()
-            .map(|version| version.revision_id)
-            .collect::<Vec<_>>(),
-        [id(0x601), id(0x602)]
+    assert_eq!(result.facts[0].versions.len(), 1);
+    assert!(result.facts[0].deletion_heads.is_empty());
+    let mut deletion = rev(
+        PORT,
+        0x604,
+        &[],
+        Change::Tombstone {
+            resource_kind: ResourceKind::Fact,
+        },
     );
-    assert_eq!(matched.deletion_heads, [id(0x603)]);
-    assert_eq!(
-        result.groups[0].matching_heads,
-        [id(0x601)].into_iter().collect()
-    );
+    deletion.parents.push(port_head(&changed));
     service
-        .write_revision(
-            "all",
-            id(PROJECT_SOURCE),
-            rev(
-                PORT,
-                0x604,
-                &[0x601, 0x603, 0x602],
-                Change::Tombstone {
-                    resource_kind: ResourceKind::Fact,
-                },
-            ),
-        )
+        .write_revision("all", id(PROJECT_SOURCE), deletion)
         .unwrap();
     assert!(search(&mut service, "all", "3000").groups.is_empty());
+    let source =
+        Source::parse(&fs::read_to_string(workspace.path("project.jsonl")).unwrap()).unwrap();
+    assert!(!source.heads().contains_key(&id(PORT)));
 }
 
 #[test]
@@ -324,7 +293,8 @@ fn writes_report_external_changes_check_grants_and_serialize_same_source() {
     )
     .unwrap();
     fs::write(&path, &external).unwrap();
-    let edit = assertion(PORT, 0x602, &[0x203], "Local edit.");
+    let mut edit = assertion(PORT, 0x602, &[], "Local edit.");
+    edit.parents.push(port_head(PROJECT));
     assert!(matches!(
         service.write_revision("limited", id(PROJECT_SOURCE), edit.clone()),
         Err(WriteError::Denied)
@@ -351,21 +321,14 @@ fn writes_report_external_changes_check_grants_and_serialize_same_source() {
         service.write_revision("limited", id(MULTI_SOURCE), link),
         Err(WriteError::Denied)
     ));
+    let attempt = |revision_id, text| {
+        let mut candidate = assertion(PORT, revision_id, &[], text);
+        candidate.parents.push(port_head(&external));
+        service.write_revision("all", id(PROJECT_SOURCE), candidate)
+    };
     std::thread::scope(|scope| {
-        let one = scope.spawn(|| {
-            service.write_revision(
-                "all",
-                id(PROJECT_SOURCE),
-                assertion(PORT, 0x603, &[0x601], "First local candidate."),
-            )
-        });
-        let two = scope.spawn(|| {
-            service.write_revision(
-                "all",
-                id(PROJECT_SOURCE),
-                assertion(PORT, 0x604, &[0x601], "Second local candidate."),
-            )
-        });
+        let one = scope.spawn(|| attempt(0x603, "First local candidate."));
+        let two = scope.spawn(|| attempt(0x604, "Second local candidate."));
         let (one, two) = (one.join().unwrap(), two.join().unwrap());
         assert!(matches!(
             (one, two),
@@ -373,13 +336,8 @@ fn writes_report_external_changes_check_grants_and_serialize_same_source() {
         ));
     });
     let source = Source::parse(&fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(source.revisions().len(), 6);
-    assert!(
-        source
-            .revisions()
-            .iter()
-            .any(|row| row.installation_id == service.installation_id())
-    );
+    assert_eq!(source.revisions().len(), 4);
+    assert_ne!(source.heads()[&id(PORT)], [port_head(&external)]);
 }
 
 #[test]
@@ -475,6 +433,8 @@ fn restart_interrupted_handoff_and_git_checkout_rebuild_from_jsonl() {
     let installation_id = service.installation_id();
     assert!(Service::open(Config::load(&workspace.path("config.json")).unwrap()).is_err());
 
+    let mut replacement = assertion(PORT, 0x601, &[], "Only on port 7123.");
+    replacement.parents.push(port_head(PROJECT));
     // Fail the index replacement after JSONL was atomically committed.
     let db = workspace.db(PROJECT_SOURCE);
     #[cfg(unix)]
@@ -482,11 +442,7 @@ fn restart_interrupted_handoff_and_git_checkout_rebuild_from_jsonl() {
         fs::rename(&db, workspace.path("old.sqlite3")).unwrap();
         fs::create_dir(&db).unwrap();
         assert!(matches!(
-            service.write_revision(
-                "all",
-                id(PROJECT_SOURCE),
-                assertion(PORT, 0x601, &[0x203], "Only on port 7123.")
-            ),
+            service.write_revision("all", id(PROJECT_SOURCE), replacement.clone()),
             Err(WriteError::Committed(_))
         ));
         assert!(search(&mut service, "limited", "8080").groups.is_empty());
@@ -497,12 +453,7 @@ fn restart_interrupted_handoff_and_git_checkout_rebuild_from_jsonl() {
     #[cfg(not(unix))]
     fs::write(
         workspace.path("project.jsonl"),
-        append_revision(
-            PROJECT,
-            installation_id,
-            assertion(PORT, 0x601, &[0x203], "Only on port 7123."),
-        )
-        .unwrap(),
+        append_revision(PROJECT, installation_id, replacement).unwrap(),
     )
     .unwrap();
     drop(service);

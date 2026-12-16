@@ -50,8 +50,6 @@ pub enum Change {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<String>,
         provenance: Vec<Provenance>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        recorded_by: Option<String>,
     },
     Conflict {
         members: Vec<FactRef>,

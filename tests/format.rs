@@ -31,41 +31,57 @@ fn invalid_records(rows: &[Value], line: usize, message: &str) {
 }
 
 #[test]
-fn all_source_types_and_tombstone_fixture() {
+fn reads_all_source_types_as_v1() {
     for (input, source_type, count) in [
         (PERSONAL, SourceType::Personal, 1),
         (PROJECT, SourceType::Project, 4),
         (MULTI, SourceType::MultiProject, 2),
-        (GENERIC, SourceType::Generic, 2),
+        (GENERIC, SourceType::Generic, 0),
     ] {
         let source = Source::parse(input).unwrap();
+        assert_eq!(source.header().version, 1);
         assert_eq!(source.header().source_type, source_type);
         assert_eq!(source.revisions().len(), count);
     }
-    let source = Source::parse(GENERIC).unwrap();
-    let deletion = &source.revisions()[1].revision;
-    assert!(deletion.change.is_tombstone());
-    assert_eq!(
-        source.heads()[&deletion.resource_id],
-        [deletion.revision_id]
-    );
 }
 
 #[test]
-fn reports_bad_lines_and_unsupported_versions() {
+fn flat_facts_require_registered_tag_records_and_strict_fields() {
+    let mut rows = records(PERSONAL);
+    assert_eq!(rows[2], json!({"section":"tags"}));
+    assert_eq!(rows[3], json!({"tag_name":"writing"}));
+    invalid_records(&rows[..2], 2, "create the tag before using it");
+    rows.push(rows[3].clone());
+    invalid_records(&rows, 5, "duplicate tag_name");
+    rows.pop();
+    rows[3] = json!({"name":"writing"});
+    invalid_records(&rows, 4, "unknown field `name`");
+    rows[3] = json!({"tag_name":"writing"});
+    for key in ["revision_id", "recorded_by", "record", "parents"] {
+        let mut invalid = rows.clone();
+        invalid[1][key] = json!("no longer supported");
+        invalid_records(&invalid, 2, &format!("unknown field `{key}`"));
+    }
+}
+
+#[test]
+fn rejects_old_layout_and_other_versions() {
     invalid("", 1, "missing source header");
     invalid(
         "{\"record\":\"source\",\"version\":2,\"future_field\":true}",
         1,
         "unsupported source version 2",
     );
-    invalid(&format!("{PERSONAL}\n"), 4, "blank line");
-    invalid(
-        &format!("{PERSONAL}<<<<<<< HEAD\n"),
-        4,
-        "Git conflict marker",
-    );
-    invalid(&format!("{PERSONAL}{{\n"), 4, "EOF");
+    let mut old = records(GENERIC);
+    old.push(json!({"record":"installation", "installation_id":Uuid::from_u128(1)}));
+    invalid_records(&old, 2, "unknown field `installation_id`");
+    let mut misplaced = records(MULTI);
+    let mut revision = misplaced[4].clone();
+    revision["change"] = json!({"kind":"fact", "assertion":"old shape", "provenance":[{"kind":"person", "name":"Casey"}]});
+    misplaced[4] = revision;
+    invalid_records(&misplaced, 5, "only conflict revisions");
+    invalid(&format!("{PERSONAL}\n"), 5, "blank line");
+    invalid(&format!("{PERSONAL}{{\n"), 5, "EOF");
     invalid(
         &PERSONAL.replace("\"version\":1", "\"version\":1,\"version\":1"),
         1,
@@ -76,73 +92,74 @@ fn reports_bad_lines_and_unsupported_versions() {
             "\"kind\":\"person\"",
             "\"kind\":\"person\",\"email\":\"unknown\"",
         ),
-        3,
+        2,
         "unknown field",
     );
 }
 
 #[test]
-fn validates_headers_sections_and_snapshot_payloads() {
+fn validates_headers_and_payloads() {
     let mut rows = records(MULTI);
     rows[0]["project_keys"] = json!(["app", "app"]);
     invalid_records(&rows, 1, "distinct");
     rows[0]["project_keys"] = json!(["app", "App"]);
-    rows[3]["change"]["members"] = json!([]);
-    invalid_records(&rows, 4, "member references");
-
-    let mut rows = records(PERSONAL);
-    rows[2]["change"]["provenance"] = json!([]);
-    invalid_records(&rows, 3, "at least one provenance");
-    rows.remove(1);
-    invalid_records(&rows, 2, "outside an installation section");
-
-    let mut rows = records(GENERIC);
-    rows[3] = rows[1].clone();
-    invalid_records(&rows, 4, "strictly increasing");
-    let mut rows = records(GENERIC);
-    rows[4]["change"]["assertion"] = json!("not allowed on a tombstone");
-    invalid_records(&rows, 5, "unknown field");
+    rows[4]["change"]["members"] = json!([]);
+    invalid_records(&rows, 5, "member references");
+    rows = records(MULTI);
+    rows.remove(3);
+    invalid_records(&rows, 4, "outside an installation section");
+    rows = records(MULTI);
+    rows.insert(4, rows[3].clone());
+    invalid_records(&rows, 5, "strictly increasing");
+    rows = records(PERSONAL);
+    rows[1]["provenance"] = json!([]);
+    invalid_records(&rows, 2, "at least one provenance");
 }
 
 #[test]
-fn rejects_incomplete_or_inconsistent_history() {
-    let baseline = records(GENERIC);
+fn rejects_incomplete_or_inconsistent_conflict_history() {
+    let mut baseline = records(MULTI);
+    let mut deletion = baseline[4].clone();
+    deletion["parents"] = json!([deletion["revision_id"]]);
+    deletion["revision_id"] = json!(Uuid::from_u128(700));
+    deletion["change"] = json!({"kind":"tombstone", "resource_kind":"conflict"});
+    baseline.push(deletion);
     let mut rows = baseline.clone();
-    rows[4]["revision_id"] = rows[2]["revision_id"].clone();
-    invalid_records(&rows, 5, "duplicate revision ID");
+    rows[5]["revision_id"] = rows[4]["revision_id"].clone();
+    invalid_records(&rows, 6, "duplicate revision ID");
     rows = baseline.clone();
-    rows[4]["parents"] = json!([rows[2]["revision_id"], rows[2]["revision_id"]]);
-    invalid_records(&rows, 5, "unique");
+    rows[5]["parents"] = json!([rows[4]["revision_id"], rows[4]["revision_id"]]);
+    invalid_records(&rows, 6, "unique");
     rows = baseline.clone();
-    rows[4]["resource_id"] = json!(Uuid::from_u128(10));
-    invalid_records(&rows, 5, "another resource");
+    rows[5]["resource_id"] = json!(Uuid::from_u128(10));
+    invalid_records(&rows, 6, "another resource");
     rows = baseline.clone();
-    rows[4]["change"]["resource_kind"] = json!("conflict");
-    invalid_records(&rows, 5, "kind changed");
+    rows[5]["change"]["assertion"] = json!("invalid on a tombstone");
+    invalid_records(&rows, 6, "unknown field");
     rows = baseline.clone();
-    rows[4]["created_at"] = json!("2025-01-01T00:00:00Z");
-    invalid_records(&rows, 5, "creation time changed");
+    rows[5]["created_at"] = json!("2025-01-01T00:00:00Z");
+    invalid_records(&rows, 6, "creation time changed");
     rows = baseline.clone();
-    rows[2]["parents"] = json!([rows[4]["revision_id"]]);
-    invalid_records(&rows, 3, "cyclic revision ancestry");
+    rows[4]["parents"] = json!([rows[5]["revision_id"]]);
+    invalid_records(&rows, 5, "cyclic revision ancestry");
     rows = baseline.clone();
-    rows.remove(2);
-    invalid_records(&rows, 4, "missing parent");
+    rows.remove(4);
+    invalid_records(&rows, 5, "missing parent");
     rows = baseline;
-    rows[4]["change"] = rows[2]["change"].clone();
-    rows[4]["parents"] = json!([]);
-    invalid_records(&rows, 5, "multiple roots");
+    rows[5]["change"] = rows[4]["change"].clone();
+    rows[5]["parents"] = json!([]);
+    invalid_records(&rows, 6, "multiple roots");
 }
 
 #[test]
-fn appending_preserves_existing_record_bytes_and_accepts_clock_skew() {
-    let source = Source::parse(PERSONAL).unwrap();
-    let root = &source.revisions()[0];
+fn appending_conflicts_preserves_existing_bytes_and_accepts_clock_skew() {
+    let source = Source::parse(MULTI).unwrap();
+    let root = source.revisions().last().unwrap();
     let mut edit = root.revision.clone();
     edit.parents = vec![root.revision.revision_id];
     edit.revision_id = Uuid::from_u128(700);
     edit.revised_at = "2025-12-31T23:00:00Z".parse().unwrap();
-    let input = PERSONAL.trim_end_matches('\n').replace('\n', "\r\n");
+    let input = MULTI.trim_end_matches('\n').replace('\n', "\r\n");
     let output = append_revision(&input, root.installation_id, edit.clone()).unwrap();
     assert!(output.starts_with(&format!("{input}\n")));
     assert_eq!(
@@ -150,11 +167,8 @@ fn appending_preserves_existing_record_bytes_and_accepts_clock_skew() {
         [edit.revision_id]
     );
     let inserted = append_revision(&input, Uuid::from_u128(1), edit).unwrap();
-    assert!(inserted.ends_with(input.split_once('\n').unwrap().1));
-    assert_eq!(
-        Source::parse(&inserted).unwrap().revisions()[0].installation_id,
-        Uuid::from_u128(1)
-    );
+    let (_, first_section) = input.split_once("{\"section\":\"conflicts\"}\r\n").unwrap();
+    assert!(inserted.ends_with(first_section));
 }
 
 #[test]
@@ -181,6 +195,6 @@ fn conflict_members_need_not_be_loadable_and_cli_reports_errors() {
     assert!(
         String::from_utf8(result.stderr)
             .unwrap()
-            .contains("example.jsonl: line 5: unresolved Git conflict marker")
+            .contains("example.jsonl: line 6: unresolved Git conflict marker")
     );
 }

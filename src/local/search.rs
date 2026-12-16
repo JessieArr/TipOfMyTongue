@@ -70,7 +70,6 @@ pub struct FactVersion {
     pub assertion: String,
     pub tags: Vec<String>,
     pub provenance: Vec<Provenance>,
-    pub recorded_by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -362,13 +361,11 @@ fn load_fact(available: &BTreeMap<Uuid, &Ready>, fact: &FactRef) -> Result<Optio
                 assertion,
                 tags,
                 provenance,
-                recorded_by,
             } => versions.push(FactVersion {
                 revision_id,
                 assertion,
                 tags,
                 provenance,
-                recorded_by,
             }),
             Change::Tombstone { .. } => deletion_heads.push(revision_id),
             _ => unreachable!("index stores only fact heads for a fact"),
