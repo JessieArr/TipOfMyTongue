@@ -1,6 +1,6 @@
 [package]
 name = "tomt"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Local memory daemon with Git-friendly JSONL, browser UI, and MCP"
 readme = "README.md"
